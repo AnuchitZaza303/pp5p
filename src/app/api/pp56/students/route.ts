@@ -1,0 +1,171 @@
+import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'node:crypto';
+import { getAuthContext, requireSchoolContext } from '@/lib/auth';
+import { getSchoolDb } from '@/lib/db/school';
+import { computeAgeYearsMonths } from '@/lib/pp56-calc';
+import { handleApiError } from '@/lib/api-utils';
+
+export async function GET(req: NextRequest) {
+  try {
+    const requestedSchoolId = req.nextUrl.searchParams.get('schoolId');
+    const classroomId = req.nextUrl.searchParams.get('classroomId');
+    const { school } = requireSchoolContext(
+      await getAuthContext('school'),
+      ['school_admin', 'academic', 'teacher'],
+      requestedSchoolId
+    );
+    if (!classroomId) {
+      return NextResponse.json({ error: 'กรุณาระบุ classroomId' }, { status: 400 });
+    }
+    const db = getSchoolDb(school.folder_name);
+    const classroom = db.prepare(`SELECT school_open_date FROM classrooms WHERE id = ?`).get(classroomId) as
+      | { school_open_date: string }
+      | undefined;
+    const rows = db
+      .prepare(`SELECT * FROM students WHERE classroom_id = ? ORDER BY roll_no ASC, student_code ASC`)
+      .all(classroomId) as Array<Record<string, unknown>>;
+
+    const students = rows.map((r) => ({
+      ...r,
+      age: computeAgeYearsMonths(String(r.birth_date || ''), classroom?.school_open_date || ''),
+    }));
+    return NextResponse.json({ students });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { school } = requireSchoolContext(
+      await getAuthContext('school'),
+      ['school_admin', 'academic', 'teacher'],
+      body?.schoolId
+    );
+    const classroomId = String(body?.classroomId || '');
+    if (!classroomId) {
+      return NextResponse.json({ error: 'กรุณาระบุ classroomId' }, { status: 400 });
+    }
+    const db = getSchoolDb(school.folder_name);
+    const maxRoll = db
+      .prepare(`SELECT COALESCE(MAX(roll_no), 0) AS m FROM students WHERE classroom_id = ?`)
+      .get(classroomId) as { m: number };
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO students (
+        id, classroom_id, roll_no, student_code, national_id, gender, prefix, first_name, last_name, birth_date,
+        house_no, moo, road, subdistrict, district, province, postal_code,
+        father_prefix, father_first_name, father_last_name,
+        mother_prefix, mother_first_name, mother_last_name,
+        guardian_prefix, guardian_first_name, guardian_last_name, guardian_relation, guardian_phone,
+        enrollment_status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      classroomId,
+      Number(body?.roll_no || maxRoll.m + 1),
+      String(body?.student_code || ''),
+      String(body?.national_id || ''),
+      body?.gender === 'ญ' ? 'ญ' : 'ช',
+      String(body?.prefix || (body?.gender === 'ญ' ? 'เด็กหญิง' : 'เด็กชาย')),
+      String(body?.first_name || ''),
+      String(body?.last_name || ''),
+      String(body?.birth_date || ''),
+      String(body?.house_no || ''),
+      String(body?.moo || ''),
+      String(body?.road || '-'),
+      String(body?.subdistrict || ''),
+      String(body?.district || ''),
+      String(body?.province || ''),
+      String(body?.postal_code || ''),
+      String(body?.father_prefix || 'นาย'),
+      String(body?.father_first_name || ''),
+      String(body?.father_last_name || ''),
+      String(body?.mother_prefix || 'นาง'),
+      String(body?.mother_first_name || ''),
+      String(body?.mother_last_name || ''),
+      String(body?.guardian_prefix || ''),
+      String(body?.guardian_first_name || ''),
+      String(body?.guardian_last_name || ''),
+      String(body?.guardian_relation || 'มารดา'),
+      String(body?.guardian_phone || ''),
+      String(body?.enrollment_status || 'normal'),
+      now,
+      now
+    );
+
+    const created = db.prepare(`SELECT * FROM students WHERE id = ?`).get(id);
+    return NextResponse.json({ student: created }, { status: 201 });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { school } = requireSchoolContext(
+      await getAuthContext('school'),
+      ['school_admin', 'academic', 'teacher'],
+      body?.schoolId
+    );
+    const id = String(body?.id || '');
+    if (!id) {
+      return NextResponse.json({ error: 'กรุณาระบุ id นักเรียน' }, { status: 400 });
+    }
+    const db = getSchoolDb(school.folder_name);
+    const existing = db.prepare(`SELECT * FROM students WHERE id = ?`).get(id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!existing) {
+      return NextResponse.json({ error: 'ไม่พบข้อมูลนักเรียน' }, { status: 404 });
+    }
+
+    const fields = [
+      'roll_no', 'student_code', 'national_id', 'gender', 'prefix', 'first_name', 'last_name', 'birth_date',
+      'house_no', 'moo', 'road', 'subdistrict', 'district', 'province', 'postal_code',
+      'father_prefix', 'father_first_name', 'father_last_name',
+      'mother_prefix', 'mother_first_name', 'mother_last_name',
+      'guardian_prefix', 'guardian_first_name', 'guardian_last_name', 'guardian_relation', 'guardian_phone',
+      'enrollment_status',
+    ];
+    const sets = fields.map((f) => `${f} = ?`).join(', ');
+    const vals = fields.map((f) => {
+      if (f === 'roll_no') return Number(body[f] ?? existing[f]);
+      return body[f] !== undefined ? String(body[f]) : String(existing[f] ?? '');
+    });
+    db.prepare(`UPDATE students SET ${sets}, updated_at = ? WHERE id = ?`).run(
+      ...vals,
+      new Date().toISOString(),
+      id
+    );
+
+    const updated = db.prepare(`SELECT * FROM students WHERE id = ?`).get(id);
+    return NextResponse.json({ student: updated });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const requestedSchoolId = req.nextUrl.searchParams.get('schoolId');
+    const id = req.nextUrl.searchParams.get('id');
+    const { school } = requireSchoolContext(
+      await getAuthContext('school'),
+      ['school_admin', 'academic', 'teacher'],
+      requestedSchoolId
+    );
+    if (!id) {
+      return NextResponse.json({ error: 'กรุณาระบุ id นักเรียน' }, { status: 400 });
+    }
+    const db = getSchoolDb(school.folder_name);
+    db.prepare(`DELETE FROM students WHERE id = ?`).run(id);
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
