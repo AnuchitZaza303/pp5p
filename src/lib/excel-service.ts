@@ -1,7 +1,6 @@
 import ExcelJS from 'exceljs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { buildClassroomReports } from './reports-service';
 import {
   CHARACTERISTIC_GROUPS,
@@ -13,6 +12,7 @@ import {
   resolveSafeSchoolFile,
 } from './storage';
 import { defaultUnits } from './db/school';
+import { execSql, queryOne, withMysqlTx } from './db/mysql';
 
 function cellToString(val: ExcelJS.CellValue): string {
   if (val === null || val === undefined) return '';
@@ -44,12 +44,12 @@ function cellToNumber(val: ExcelJS.CellValue): number | null {
 }
 
 export async function exportClassroomToExcel(params: {
-  db: DatabaseSync;
+  schoolId: string;
   folderName: string;
   classroomId: string;
   actorName: string;
 }): Promise<{ fileId: string; filename: string; originalName: string; sizeBytes: number; filePath: string }> {
-  const data = buildClassroomReports(params.db, params.classroomId);
+  const data = await buildClassroomReports(params.schoolId, params.classroomId);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'ระบบ ปพ.5-6 ออนไลน์';
   wb.created = new Date();
@@ -61,7 +61,6 @@ export async function exportClassroomToExcel(params: {
   };
   const boldFont: Partial<ExcelJS.Font> = { bold: true, size: 11 };
 
-  // 1. ข้อมูลพื้นฐาน
   const wsInfo = wb.addWorksheet('ข้อมูลพื้นฐาน');
   wsInfo.addRow(['ข้อมูลพื้นฐานสถานศึกษา และข้อมูลประจำชั้น']);
   wsInfo.getRow(1).font = { bold: true, size: 14 };
@@ -76,7 +75,6 @@ export async function exportClassroomToExcel(params: {
   wsInfo.addRow(['ครูประจำชั้น 1', data.classroom.homeroom_teacher_1_name, 'ตำแหน่ง', data.classroom.homeroom_teacher_1_pos]);
   wsInfo.columns = [{ width: 22 }, { width: 32 }, { width: 14 }, { width: 28 }, { width: 14 }, { width: 24 }];
 
-  // 2. ข้อมูลนร.1
   const wsStd = wb.addWorksheet('ข้อมูลนร.1');
   wsStd.addRow([
     'เลขที่', 'รหัสนักเรียน', 'เลขประจำตัวประชาชน', 'เพศ', 'คำนำหน้าชื่อ', 'ชื่อ', 'นามสกุล', 'วันเกิด',
@@ -97,7 +95,6 @@ export async function exportClassroomToExcel(params: {
   }
   wsStd.columns.forEach((col) => { col.width = 16; });
 
-  // 3. กำหนดรายวิชา
   const wsSubj = wb.addWorksheet('กำหนดรายวิชา');
   wsSubj.addRow(['ที่', 'รหัสวิชา', 'ชื่อวิชา', 'กลุ่มสาระการเรียนรู้', 'ชั่วโมง/ปี', 'ประเภทวิชา', 'หน่วยกิต', 'สัดส่วนระหว่างเรียน', 'สัดส่วนปลายภาค', 'ครูผู้สอน']);
   wsSubj.getRow(1).eachCell((c) => { c.fill = headerFill; c.font = boldFont; });
@@ -110,7 +107,6 @@ export async function exportClassroomToExcel(params: {
   });
   wsSubj.columns.forEach((col) => { col.width = 20; });
 
-  // 4. สรุปเวลาเรียน
   const wsAtt = wb.addWorksheet('สรุปเวลาเรียน');
   wsAtt.addRow([
     'เลขที่', 'ชื่อ - สกุล',
@@ -134,7 +130,6 @@ export async function exportClassroomToExcel(params: {
     ]);
   }
 
-  // 5. ปพ.5 สรุปผลการเรียน
   const wsPp5 = wb.addWorksheet('ปพ.5');
   wsPp5.addRow([`สมุดบันทึกการพัฒนาคุณภาพผู้เรียน (ปพ.5) - ${data.schoolProfile?.school_name || ''}`]);
   wsPp5.addRow([`ชั้น ${data.classroom.grade_level} ห้อง ${data.classroom.room_name} ปีการศึกษา ${data.classroom.academic_year}`]);
@@ -154,7 +149,6 @@ export async function exportClassroomToExcel(params: {
   wsPp5.addRow(['การอ่าน คิดวิเคราะห์ และเขียน', data.readCounts['3'], data.readCounts['2'], data.readCounts['1'], data.readCounts['0']]);
   wsPp5.addRow(['กิจกรรมพัฒนาผู้เรียน', 'ผ่าน', data.actCounts.pass, 'ไม่ผ่าน', data.actCounts.fail]);
 
-  // 6. Pสรุปเกรด & ปพ.6 สรุปรายบุคคล
   const wsGrades = wb.addWorksheet('Pสรุปเกรด');
   wsGrades.addRow([
     'เลขที่', 'รหัสนักเรียน', 'ชื่อ - สกุล',
@@ -175,7 +169,6 @@ export async function exportClassroomToExcel(params: {
     ]);
   }
 
-  // 7. Per-subject score sheets
   const usedSheetNames = new Set(wb.worksheets.map((w) => w.name));
   for (const subj of data.subjects) {
     const rawTitle = `${subj.subject_code} ${subj.subject_name}`.replace(/[\\/*?:[\]]/g, '').trim();
@@ -215,7 +208,6 @@ export async function exportClassroomToExcel(params: {
     }
   }
 
-  // 8. การอ่าน, คุณลักษณะ, พัฒนาผู้เรียน
   const wsRead = wb.addWorksheet('การอ่าน');
   wsRead.addRow(['เลขที่', 'ชื่อ - สกุล', 'ข้อ 1', 'ข้อ 2', 'ข้อ 3', 'ข้อ 4', 'ข้อ 5', 'ระดับ', 'ผลการประเมิน']);
   for (const sr of data.studentReports) {
@@ -247,37 +239,42 @@ export async function exportClassroomToExcel(params: {
     ]);
   }
 
-  // Save directly to school's isolated exports folder!
-  ensureSchoolFolders(params.folderName);
   const originalName = `ปพ.5-6_${data.classroom.grade_level}_ปี${data.classroom.academic_year}.xlsx`;
   const storedFilename = `${Date.now()}_${crypto.randomUUID().slice(0, 8)}.xlsx`;
   const filePath = resolveSafeSchoolFile(params.folderName, 'exports', storedFilename);
 
   const arrayBuffer = await wb.xlsx.writeBuffer();
   const buffer = Buffer.from(arrayBuffer);
-  fs.writeFileSync(filePath, buffer);
+
+  try {
+    ensureSchoolFolders(params.folderName);
+    fs.writeFileSync(filePath, buffer);
+  } catch {
+    // Allow MySQL LONGBLOB persistence even on read-only serverless disk
+  }
 
   const fileId = crypto.randomUUID();
-  params.db
-    .prepare(
-      `INSERT INTO school_files (id, category, filename, original_name, mime_type, size_bytes, uploaded_by, description, created_at)
-       VALUES (?, 'exports', ?, ?, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ?, ?, ?, ?)`
-    )
-    .run(
+  await execSql(
+    `INSERT INTO school_files (id, school_id, category, filename, original_name, mime_type, size_bytes, uploaded_by, description, file_data, created_at)
+     VALUES (?, ?, 'exports', ?, ?, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ?, ?, ?, ?, ?)`,
+    [
       fileId,
+      params.schoolId,
       storedFilename,
       originalName,
       buffer.length,
       params.actorName,
       `ส่งออกไฟล์ ปพ.5-6 (${data.classroom.grade_level} ปีการศึกษา ${data.classroom.academic_year})`,
-      new Date().toISOString()
-    );
+      buffer,
+      new Date().toISOString(),
+    ]
+  );
 
   return { fileId, filename: storedFilename, originalName, sizeBytes: buffer.length, filePath };
 }
 
 export async function importExcelIntoClassroom(params: {
-  db: DatabaseSync;
+  schoolId: string;
   classroomId: string;
   buffer: Buffer;
 }): Promise<{ importedStudents: number; importedSubjects: number }> {
@@ -289,7 +286,6 @@ export async function importExcelIntoClassroom(params: {
   let importedSubjects = 0;
   const now = new Date().toISOString();
 
-  // Check ข้อมูลพื้นฐาน
   const wsInfo = wb.getWorksheet('ข้อมูลพื้นฐาน');
   if (wsInfo) {
     const academicYear = cellToString(wsInfo.getCell('T5').value);
@@ -298,78 +294,77 @@ export async function importExcelIntoClassroom(params: {
     const directorName = cellToString(wsInfo.getCell('E10').value);
     const teacherName = cellToString(wsInfo.getCell('T8').value);
     if (academicYear || gradeLevel) {
-      params.db
-        .prepare(
-          `UPDATE classrooms SET
-            academic_year = COALESCE(NULLIF(?, ''), academic_year),
-            grade_level = COALESCE(NULLIF(?, ''), grade_level),
-            head_academic_name = COALESCE(NULLIF(?, ''), head_academic_name),
-            director_name = COALESCE(NULLIF(?, ''), director_name),
-            homeroom_teacher_1_name = COALESCE(NULLIF(?, ''), homeroom_teacher_1_name),
-            updated_at = ?
-          WHERE id = ?`
-        )
-        .run(academicYear, gradeLevel, headName, directorName, teacherName, now, params.classroomId);
+      await execSql(
+        `UPDATE classrooms SET
+          academic_year = COALESCE(NULLIF(?, ''), academic_year),
+          grade_level = COALESCE(NULLIF(?, ''), grade_level),
+          head_academic_name = COALESCE(NULLIF(?, ''), head_academic_name),
+          director_name = COALESCE(NULLIF(?, ''), director_name),
+          homeroom_teacher_1_name = COALESCE(NULLIF(?, ''), homeroom_teacher_1_name),
+          updated_at = ?
+        WHERE id = ? AND school_id = ?`,
+        [academicYear, gradeLevel, headName, directorName, teacherName, now, params.classroomId, params.schoolId]
+      );
     }
   }
 
-  // Check ข้อมูลนร.1
   const wsStd1 = wb.getWorksheet('ข้อมูลนร.1');
   if (wsStd1) {
-    params.db.exec('BEGIN');
-    try {
+    await withMysqlTx(async (conn) => {
       let rollCounter = 1;
       for (let r = 6; r <= wsStd1.rowCount; r++) {
         const row = wsStd1.getRow(r);
-        const firstName = cellToString(row.getCell(7).value); // Col G
-        const studentCode = cellToString(row.getCell(4).value); // Col D
+        const firstName = cellToString(row.getCell(7).value);
+        const studentCode = cellToString(row.getCell(4).value);
         if (!firstName && !studentCode) continue;
 
-        const existing = studentCode
-          ? (params.db
-              .prepare(`SELECT id FROM students WHERE classroom_id = ? AND student_code = ?`)
-              .get(params.classroomId, studentCode) as { id: string } | undefined)
-          : undefined;
+        let exists = false;
+        if (studentCode) {
+          const [dup] = await conn.query(
+            `SELECT id FROM students WHERE classroom_id = ? AND school_id = ? AND student_code = ? LIMIT 1`,
+            [params.classroomId, params.schoolId, studentCode]
+          );
+          exists = Array.isArray(dup) && dup.length > 0;
+        }
 
-        const nationalId = cellToString(row.getCell(3).value);
-        const gender = cellToString(row.getCell(5).value) === 'ญ' ? 'ญ' : 'ช';
-        const prefix = cellToString(row.getCell(6).value) || (gender === 'ญ' ? 'เด็กหญิง' : 'เด็กชาย');
-        const lastName = cellToString(row.getCell(8).value);
-        const birthDate = cellToString(row.getCell(9).value);
-        const houseNo = cellToString(row.getCell(12).value);
-        const moo = cellToString(row.getCell(13).value);
-        const road = cellToString(row.getCell(14).value) || '-';
-        const subdistrict = cellToString(row.getCell(15).value);
-        const district = cellToString(row.getCell(16).value);
-        const province = cellToString(row.getCell(17).value);
-        const postalCode = cellToString(row.getCell(18).value);
+        if (!exists) {
+          const nationalId = cellToString(row.getCell(3).value);
+          const gender = cellToString(row.getCell(5).value) === 'ญ' ? 'ญ' : 'ช';
+          const prefix = cellToString(row.getCell(6).value) || (gender === 'ญ' ? 'เด็กหญิง' : 'เด็กชาย');
+          const lastName = cellToString(row.getCell(8).value);
+          const birthDate = cellToString(row.getCell(9).value);
+          const houseNo = cellToString(row.getCell(12).value);
+          const moo = cellToString(row.getCell(13).value);
+          const road = cellToString(row.getCell(14).value) || '-';
+          const subdistrict = cellToString(row.getCell(15).value);
+          const district = cellToString(row.getCell(16).value);
+          const province = cellToString(row.getCell(17).value);
+          const postalCode = cellToString(row.getCell(18).value);
 
-        const fPrefix = cellToString(row.getCell(19).value);
-        const fFirst = cellToString(row.getCell(20).value);
-        const fLast = cellToString(row.getCell(21).value);
-        const mPrefix = cellToString(row.getCell(22).value);
-        const mFirst = cellToString(row.getCell(23).value);
-        const mLast = cellToString(row.getCell(24).value);
-        const gPrefix = cellToString(row.getCell(25).value);
-        const gFirst = cellToString(row.getCell(26).value);
-        const gLast = cellToString(row.getCell(27).value);
-        const gRel = cellToString(row.getCell(28).value);
-        const gPhone = cellToString(row.getCell(29).value);
+          const fPrefix = cellToString(row.getCell(19).value);
+          const fFirst = cellToString(row.getCell(20).value);
+          const fLast = cellToString(row.getCell(21).value);
+          const mPrefix = cellToString(row.getCell(22).value);
+          const mFirst = cellToString(row.getCell(23).value);
+          const mLast = cellToString(row.getCell(24).value);
+          const gPrefix = cellToString(row.getCell(25).value);
+          const gFirst = cellToString(row.getCell(26).value);
+          const gLast = cellToString(row.getCell(27).value);
+          const gRel = cellToString(row.getCell(28).value);
+          const gPhone = cellToString(row.getCell(29).value);
 
-        if (!existing) {
-          params.db
-            .prepare(
-              `INSERT INTO students (
-                id, classroom_id, roll_no, student_code, national_id, gender, prefix, first_name, last_name, birth_date,
-                house_no, moo, road, subdistrict, district, province, postal_code,
-                father_prefix, father_first_name, father_last_name,
-                mother_prefix, mother_first_name, mother_last_name,
-                guardian_prefix, guardian_first_name, guardian_last_name, guardian_relation, guardian_phone,
-                enrollment_status, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?)`
-            )
-            .run(
+          await conn.query(
+            `INSERT INTO students (
+              id, school_id, classroom_id, roll_no, student_code, national_id, gender, prefix, first_name, last_name, birth_date,
+              house_no, moo, road, subdistrict, district, province, postal_code,
+              father_prefix, father_first_name, father_last_name,
+              mother_prefix, mother_first_name, mother_last_name,
+              guardian_prefix, guardian_first_name, guardian_last_name, guardian_relation, guardian_phone,
+              enrollment_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'normal', ?, ?)`,
+            [
               crypto.randomUUID(),
+              params.schoolId,
               params.classroomId,
               rollCounter++,
               studentCode,
@@ -398,30 +393,27 @@ export async function importExcelIntoClassroom(params: {
               gRel,
               gPhone,
               now,
-              now
-            );
+              now,
+            ]
+          );
           importedStudents++;
         }
       }
-      params.db.exec('COMMIT');
-    } catch (err) {
-      params.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
-  // Check กำหนดรายวิชา (original workbook uses rows 7..20 cols D..M)
   const wsSubj = wb.getWorksheet('กำหนดรายวิชา');
   if (wsSubj) {
     const startRow = wsSubj.getCell('E7').value ? 7 : 2;
     for (let r = startRow; r <= startRow + 20; r++) {
       const row = wsSubj.getRow(r);
-      const code = cellToString(row.getCell(5).value); // Col E
-      const name = cellToString(row.getCell(6).value); // Col F
+      const code = cellToString(row.getCell(5).value);
+      const name = cellToString(row.getCell(6).value);
       if (!code || !name) continue;
-      const exists = params.db
-        .prepare(`SELECT id FROM subjects WHERE classroom_id = ? AND subject_code = ?`)
-        .get(params.classroomId, code);
+      const exists = await queryOne<{ id: string }>(
+        `SELECT id FROM subjects WHERE classroom_id = ? AND school_id = ? AND subject_code = ?`,
+        [params.classroomId, params.schoolId, code]
+      );
       if (!exists) {
         const area = cellToString(row.getCell(7).value) || LEARNING_AREAS[0];
         const hours = cellToNumber(row.getCell(8).value) ?? 40;
@@ -429,13 +421,12 @@ export async function importExcelIntoClassroom(params: {
         const rForm = cellToNumber(row.getCell(11).value) ?? 70;
         const rFinal = cellToNumber(row.getCell(12).value) ?? 30;
         const teacher = cellToString(row.getCell(13).value);
-        params.db
-          .prepare(
-            `INSERT INTO subjects (id, classroom_id, sort_order, subject_code, subject_name, learning_area, hours_per_year, subject_type, credits, ratio_formative, ratio_final, teacher_name, term1_units, term2_units)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-          .run(
+        await execSql(
+          `INSERT INTO subjects (id, school_id, classroom_id, sort_order, subject_code, subject_name, learning_area, hours_per_year, subject_type, credits, ratio_formative, ratio_final, teacher_name, term1_units, term2_units)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
             crypto.randomUUID(),
+            params.schoolId,
             params.classroomId,
             r,
             code,
@@ -448,8 +439,9 @@ export async function importExcelIntoClassroom(params: {
             rFinal,
             teacher,
             JSON.stringify(defaultUnits('t1', 5)),
-            JSON.stringify(defaultUnits('t2', 5))
-          );
+            JSON.stringify(defaultUnits('t2', 5)),
+          ]
+        );
         importedSubjects++;
       }
     }

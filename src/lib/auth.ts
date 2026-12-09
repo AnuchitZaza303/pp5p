@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
-import { getSystemDb, SchoolRecord, UserRecord, UserRole } from './db/system';
+import { queryOne } from './db/mysql';
+import { SchoolRecord, UserRecord, UserRole } from './db/system';
 import { ensureDemoSeedData } from './seed';
 
 export type AuthScope = 'super_admin' | 'school';
@@ -41,7 +42,12 @@ export async function signSessionToken(payload: SessionPayload): Promise<string>
 export async function verifySessionToken(token: string): Promise<SessionPayload | null> {
   try {
     const { payload } = await jwtVerify(token, JWT_SECRET);
-    const portal = payload.portal === 'super_admin' ? 'super_admin' : payload.portal === 'school' ? 'school' : null;
+    const portal =
+      payload.portal === 'super_admin'
+        ? 'super_admin'
+        : payload.portal === 'school'
+        ? 'school'
+        : null;
     if (!portal) return null;
     return {
       portal,
@@ -74,7 +80,6 @@ export async function clearSessionCookie(scope?: AuthScope) {
   if (!scope || scope === 'school') {
     cookieStore.delete(SCHOOL_COOKIE_NAME);
   }
-  // Also remove any legacy unified cookie
   cookieStore.delete('pp56_session');
 }
 
@@ -86,20 +91,17 @@ export async function getAuthContext(scope: AuthScope): Promise<AuthContext | nu
   const session = await verifySessionToken(token);
   if (!session || session.portal !== scope) return null;
 
-  const db = getSystemDb();
-  let user = db
-    .prepare(
-      `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at FROM users WHERE id = ?`
-    )
-    .get(session.userId) as unknown as Omit<UserRecord, 'password_hash'> | undefined;
+  let user = await queryOne<Omit<UserRecord, 'password_hash'>>(
+    `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at FROM users WHERE id = ?`,
+    [session.userId]
+  );
 
   if (!user) {
-    ensureDemoSeedData();
-    user = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at FROM users WHERE id = ?`
-      )
-      .get(session.userId) as unknown as Omit<UserRecord, 'password_hash'> | undefined;
+    await ensureDemoSeedData();
+    user = await queryOne<Omit<UserRecord, 'password_hash'>>(
+      `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at FROM users WHERE id = ?`,
+      [session.userId]
+    );
   }
 
   if (!user || !user.is_active) return null;
@@ -109,15 +111,12 @@ export async function getAuthContext(scope: AuthScope): Promise<AuthContext | nu
     return { user, school: null };
   }
 
-  // School scope: reject super_admin or mismatched school
   if (user.role === 'super_admin' || !user.school_id || user.school_id !== session.schoolId) {
     return null;
   }
 
   const school =
-    (db.prepare(`SELECT * FROM schools WHERE id = ?`).get(user.school_id) as unknown as
-      | SchoolRecord
-      | undefined) ?? null;
+    (await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [user.school_id])) ?? null;
 
   if (!school || school.status !== 'active') {
     return null;

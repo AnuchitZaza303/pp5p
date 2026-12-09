@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSchoolDb } from '@/lib/db/school';
 import { buildClassroomReports } from '@/lib/reports-service';
 import { handleApiError } from '@/lib/api-utils';
 
@@ -16,8 +15,7 @@ export async function GET(req: NextRequest) {
     if (!classroomId) {
       return NextResponse.json({ error: 'กรุณาระบุ classroomId' }, { status: 400 });
     }
-    const db = getSchoolDb(school.folder_name);
-    const reports = buildClassroomReports(db, classroomId);
+    const reports = await buildClassroomReports(school.id, classroomId);
     return NextResponse.json(reports);
   } catch (err) {
     return handleApiError(err);

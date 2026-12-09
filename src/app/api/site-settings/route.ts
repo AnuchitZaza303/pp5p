@@ -3,7 +3,7 @@ import { getSiteSettings } from '@/lib/db/system';
 
 export async function GET() {
   try {
-    const settings = getSiteSettings();
+    const settings = await getSiteSettings();
     return NextResponse.json({
       site_name: settings.site_name,
       site_subtitle: settings.site_subtitle,

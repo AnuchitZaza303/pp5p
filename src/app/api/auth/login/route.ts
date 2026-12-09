@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { getSystemDb, SchoolRecord, UserRecord, writeAuditLog } from '@/lib/db/system';
+import { queryOne } from '@/lib/db/mysql';
+import { SchoolRecord, UserRecord, writeAuditLog } from '@/lib/db/system';
 import { setSessionCookie, signSessionToken } from '@/lib/auth';
 import { ensureDemoSeedData } from '@/lib/seed';
 import { handleApiError } from '@/lib/api-utils';
 
 export async function POST(req: NextRequest) {
   try {
-    ensureDemoSeedData();
+    await ensureDemoSeedData();
     const body = await req.json();
     const portal =
       body?.portal === 'super_admin' || body?.portal === 'school' || body?.portal === 'unified'
@@ -27,10 +28,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน' }, { status: 400 });
     }
 
-    const db = getSystemDb();
-    const user = db.prepare(`SELECT * FROM users WHERE username = ?`).get(username) as unknown as
-      | UserRecord
-      | undefined;
+    const user = await queryOne<UserRecord>(`SELECT * FROM users WHERE username = ?`, [username]);
 
     if (!user || !bcrypt.compareSync(password, user.password_hash)) {
       return NextResponse.json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' }, { status: 401 });
@@ -67,10 +65,7 @@ export async function POST(req: NextRequest) {
 
     let school: SchoolRecord | null = null;
     if (user.school_id) {
-      school =
-        (db.prepare(`SELECT * FROM schools WHERE id = ?`).get(user.school_id) as unknown as
-          | SchoolRecord
-          | undefined) ?? null;
+      school = (await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [user.school_id])) ?? null;
       if (!school || school.status !== 'active') {
         return NextResponse.json({ error: 'บัญชีโรงเรียนนี้ถูกระงับการใช้งานหรือถูกลบแล้ว' }, { status: 403 });
       }
@@ -88,7 +83,7 @@ export async function POST(req: NextRequest) {
     });
     await setSessionCookie(resolvedScope, token);
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: user.id,
       actorUsername: user.username,
       actorRole: user.role,

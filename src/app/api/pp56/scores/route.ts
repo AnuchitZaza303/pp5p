@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSchoolDb } from '@/lib/db/school';
+import { queryOne, queryRows, withMysqlTx } from '@/lib/db/mysql';
 import { computeSubjectResult } from '@/lib/pp56-calc';
 import { parseSubjectRow, StudentRow } from '@/lib/reports-service';
 import { handleApiError } from '@/lib/api-utils';
@@ -21,22 +21,21 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'กรุณาระบุ classroomId และ subjectId' }, { status: 400 });
     }
 
-    const db = getSchoolDb(school.folder_name);
-    const subjRow = db
-      .prepare(`SELECT * FROM subjects WHERE id = ? AND classroom_id = ?`)
-      .get(subjectId, classroomId) as Record<string, unknown> | undefined;
+    const subjRow = await queryOne<Record<string, unknown>>(
+      `SELECT * FROM subjects WHERE id = ? AND classroom_id = ? AND school_id = ?`,
+      [subjectId, classroomId, school.id]
+    );
     if (!subjRow) {
       return NextResponse.json({ error: 'ไม่พบรายวิชา' }, { status: 404 });
     }
     const subject = parseSubjectRow(subjRow);
 
-    const students = db
-      .prepare(`SELECT id, roll_no, student_code, prefix, first_name, last_name FROM students WHERE classroom_id = ? ORDER BY roll_no ASC`)
-      .all(classroomId) as unknown as StudentRow[];
+    const students = await queryRows<StudentRow>(
+      `SELECT id, roll_no, student_code, prefix, first_name, last_name FROM students WHERE classroom_id = ? AND school_id = ? ORDER BY roll_no ASC`,
+      [classroomId, school.id]
+    );
 
-    const rawScores = db
-      .prepare(`SELECT * FROM subject_scores WHERE subject_id = ? AND classroom_id = ?`)
-      .all(subjectId, classroomId) as Array<{
+    const rawScores = await queryRows<{
       student_id: string;
       term1_unit_scores: string;
       term1_final_score: number | null;
@@ -44,7 +43,10 @@ export async function GET(req: NextRequest) {
       term2_final_score: number | null;
       remedial_grade: string;
       special_status: string;
-    }>;
+    }>(
+      `SELECT * FROM subject_scores WHERE subject_id = ? AND classroom_id = ? AND school_id = ?`,
+      [subjectId, classroomId, school.id]
+    );
     const scoreMap = new Map(rawScores.map((s) => [s.student_id, s]));
 
     const rows = students.map((st) => {
@@ -86,49 +88,42 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ error: 'กรุณาระบุ classroomId และ subjectId' }, { status: 400 });
     }
 
-    const db = getSchoolDb(school.folder_name);
-    db.exec('BEGIN');
-    try {
-      const upsert = db.prepare(`
-        INSERT INTO subject_scores (
-          id, classroom_id, subject_id, student_id,
-          term1_unit_scores, term1_final_score,
-          term2_unit_scores, term2_final_score,
-          remedial_grade, special_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(subject_id, student_id)
-        DO UPDATE SET
-          term1_unit_scores = excluded.term1_unit_scores,
-          term1_final_score = excluded.term1_final_score,
-          term2_unit_scores = excluded.term2_unit_scores,
-          term2_final_score = excluded.term2_final_score,
-          remedial_grade = excluded.remedial_grade,
-          special_status = excluded.special_status
-      `);
-
+    await withMysqlTx(async (conn) => {
       for (const e of entries) {
-        upsert.run(
-          crypto.randomUUID(),
-          classroomId,
-          subjectId,
-          String(e.student_id),
-          JSON.stringify(e.term1_unit_scores || {}),
-          e.term1_final_score === null || e.term1_final_score === '' || e.term1_final_score === undefined
-            ? null
-            : Number(e.term1_final_score),
-          JSON.stringify(e.term2_unit_scores || {}),
-          e.term2_final_score === null || e.term2_final_score === '' || e.term2_final_score === undefined
-            ? null
-            : Number(e.term2_final_score),
-          String(e.remedial_grade || ''),
-          String(e.special_status || '')
+        await conn.execute(
+          `INSERT INTO subject_scores (
+            id, school_id, classroom_id, subject_id, student_id,
+            term1_unit_scores, term1_final_score,
+            term2_unit_scores, term2_final_score,
+            remedial_grade, special_status
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON DUPLICATE KEY UPDATE
+            term1_unit_scores = VALUES(term1_unit_scores),
+            term1_final_score = VALUES(term1_final_score),
+            term2_unit_scores = VALUES(term2_unit_scores),
+            term2_final_score = VALUES(term2_final_score),
+            remedial_grade = VALUES(remedial_grade),
+            special_status = VALUES(special_status)`,
+          [
+            crypto.randomUUID(),
+            school.id,
+            classroomId,
+            subjectId,
+            String(e.student_id),
+            JSON.stringify(e.term1_unit_scores || {}),
+            e.term1_final_score === null || e.term1_final_score === '' || e.term1_final_score === undefined
+              ? null
+              : Number(e.term1_final_score),
+            JSON.stringify(e.term2_unit_scores || {}),
+            e.term2_final_score === null || e.term2_final_score === '' || e.term2_final_score === undefined
+              ? null
+              : Number(e.term2_final_score),
+            String(e.remedial_grade || ''),
+            String(e.special_status || ''),
+          ]
         );
       }
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     return NextResponse.json({ ok: true });
   } catch (err) {

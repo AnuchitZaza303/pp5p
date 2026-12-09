@@ -1,21 +1,18 @@
 import { NextResponse } from 'next/server';
-import { ensureSchoolSlugSchema, getSiteSettings, getSystemDb } from '@/lib/db/system';
+import { queryRows } from '@/lib/db/mysql';
+import { getSiteSettings } from '@/lib/db/system';
 import { ensureDemoSeedData } from '@/lib/seed';
 import { handleApiError } from '@/lib/api-utils';
 
 export async function GET() {
   try {
-    ensureDemoSeedData();
-    const db = getSystemDb();
-    ensureSchoolSlugSchema(db);
+    await ensureDemoSeedData();
 
-    const schools = db
-      .prepare(
-        `SELECT id, school_code, name, slug, province, status FROM schools WHERE status = 'active' ORDER BY name ASC`
-      )
-      .all();
+    const schools = await queryRows(
+      `SELECT id, school_code, name, slug, province, status FROM schools WHERE status = 'active' ORDER BY name ASC`
+    );
 
-    const site = getSiteSettings();
+    const site = await getSiteSettings();
     return NextResponse.json({
       schools,
       siteSettings: {

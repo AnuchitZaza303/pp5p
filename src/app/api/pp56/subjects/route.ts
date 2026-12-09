@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { defaultUnits, getSchoolDb } from '@/lib/db/school';
+import { execSql, queryOne, queryRows } from '@/lib/db/mysql';
+import { defaultUnits } from '@/lib/db/school';
 import { parseSubjectRow } from '@/lib/reports-service';
 import { handleApiError } from '@/lib/api-utils';
 
@@ -17,10 +18,10 @@ export async function GET(req: NextRequest) {
     if (!classroomId) {
       return NextResponse.json({ error: 'กรุณาระบุ classroomId' }, { status: 400 });
     }
-    const db = getSchoolDb(school.folder_name);
-    const rows = db
-      .prepare(`SELECT * FROM subjects WHERE classroom_id = ? ORDER BY sort_order ASC`)
-      .all(classroomId) as Record<string, unknown>[];
+    const rows = await queryRows<Record<string, unknown>>(
+      `SELECT * FROM subjects WHERE classroom_id = ? AND school_id = ? ORDER BY sort_order ASC`,
+      [classroomId, school.id]
+    );
     return NextResponse.json({ subjects: rows.map(parseSubjectRow) });
   } catch (err) {
     return handleApiError(err);
@@ -39,10 +40,10 @@ export async function POST(req: NextRequest) {
     if (!classroomId) {
       return NextResponse.json({ error: 'กรุณาระบุ classroomId' }, { status: 400 });
     }
-    const db = getSchoolDb(school.folder_name);
-    const maxSort = db
-      .prepare(`SELECT COALESCE(MAX(sort_order), 0) AS m FROM subjects WHERE classroom_id = ?`)
-      .get(classroomId) as { m: number };
+    const maxSort = await queryOne<{ m: number }>(
+      `SELECT COALESCE(MAX(sort_order), 0) AS m FROM subjects WHERE classroom_id = ? AND school_id = ?`,
+      [classroomId, school.id]
+    );
 
     const hours = Number(body?.hours_per_year || 40);
     const credits = body?.credits !== undefined ? Number(body.credits) : hours / 40;
@@ -50,30 +51,35 @@ export async function POST(req: NextRequest) {
     const ratioFinal = Number(body?.ratio_final ?? 100 - ratioFormative);
     const id = crypto.randomUUID();
 
-    db.prepare(`
-      INSERT INTO subjects (
-        id, classroom_id, sort_order, subject_code, subject_name, learning_area,
+    await execSql(
+      `INSERT INTO subjects (
+        id, school_id, classroom_id, sort_order, subject_code, subject_name, learning_area,
         hours_per_year, subject_type, credits, ratio_formative, ratio_final,
         teacher_name, term1_units, term2_units
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      classroomId,
-      Number(body?.sort_order ?? maxSort.m + 1),
-      String(body?.subject_code || ''),
-      String(body?.subject_name || ''),
-      String(body?.learning_area || 'สังคมศึกษา ศาสนาและวัฒนธรรม'),
-      hours,
-      body?.subject_type === 'เพิ่มเติม' ? 'เพิ่มเติม' : 'พื้นฐาน',
-      credits,
-      ratioFormative,
-      ratioFinal,
-      String(body?.teacher_name || ''),
-      JSON.stringify(Array.isArray(body?.term1_units) ? body.term1_units : defaultUnits('t1', 5)),
-      JSON.stringify(Array.isArray(body?.term2_units) ? body.term2_units : defaultUnits('t2', 5))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        school.id,
+        classroomId,
+        Number(body?.sort_order ?? Number(maxSort?.m ?? 0) + 1),
+        String(body?.subject_code || ''),
+        String(body?.subject_name || ''),
+        String(body?.learning_area || 'สังคมศึกษา ศาสนาและวัฒนธรรม'),
+        hours,
+        body?.subject_type === 'เพิ่มเติม' ? 'เพิ่มเติม' : 'พื้นฐาน',
+        credits,
+        ratioFormative,
+        ratioFinal,
+        String(body?.teacher_name || ''),
+        JSON.stringify(Array.isArray(body?.term1_units) ? body.term1_units : defaultUnits('t1', 5)),
+        JSON.stringify(Array.isArray(body?.term2_units) ? body.term2_units : defaultUnits('t2', 5)),
+      ]
     );
 
-    const created = db.prepare(`SELECT * FROM subjects WHERE id = ?`).get(id) as Record<string, unknown>;
+    const created = (await queryOne<Record<string, unknown>>(
+      `SELECT * FROM subjects WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    ))!;
     return NextResponse.json({ subject: parseSubjectRow(created) }, { status: 201 });
   } catch (err) {
     return handleApiError(err);
@@ -92,10 +98,10 @@ export async function PUT(req: NextRequest) {
     if (!id) {
       return NextResponse.json({ error: 'กรุณาระบุ id วิชา' }, { status: 400 });
     }
-    const db = getSchoolDb(school.folder_name);
-    const existing = db.prepare(`SELECT * FROM subjects WHERE id = ?`).get(id) as
-      | Record<string, unknown>
-      | undefined;
+    const existing = await queryOne<Record<string, unknown>>(
+      `SELECT * FROM subjects WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    );
     if (!existing) {
       return NextResponse.json({ error: 'ไม่พบรายวิชา' }, { status: 404 });
     }
@@ -107,30 +113,35 @@ export async function PUT(req: NextRequest) {
     const ratioFinal =
       body?.ratio_final !== undefined ? Number(body.ratio_final) : 100 - ratioFormative;
 
-    db.prepare(`
-      UPDATE subjects SET
+    await execSql(
+      `UPDATE subjects SET
         sort_order = ?, subject_code = ?, subject_name = ?, learning_area = ?,
         hours_per_year = ?, subject_type = ?, credits = ?,
         ratio_formative = ?, ratio_final = ?, teacher_name = ?,
         term1_units = ?, term2_units = ?
-      WHERE id = ?
-    `).run(
-      Number(body?.sort_order ?? existing.sort_order),
-      String(body?.subject_code ?? existing.subject_code),
-      String(body?.subject_name ?? existing.subject_name),
-      String(body?.learning_area ?? existing.learning_area),
-      hours,
-      body?.subject_type ? (body.subject_type === 'เพิ่มเติม' ? 'เพิ่มเติม' : 'พื้นฐาน') : String(existing.subject_type),
-      credits,
-      ratioFormative,
-      ratioFinal,
-      String(body?.teacher_name ?? existing.teacher_name),
-      body?.term1_units ? JSON.stringify(body.term1_units) : String(existing.term1_units),
-      body?.term2_units ? JSON.stringify(body.term2_units) : String(existing.term2_units),
-      id
+       WHERE id = ? AND school_id = ?`,
+      [
+        Number(body?.sort_order ?? existing.sort_order),
+        String(body?.subject_code ?? existing.subject_code),
+        String(body?.subject_name ?? existing.subject_name),
+        String(body?.learning_area ?? existing.learning_area),
+        hours,
+        body?.subject_type ? (body.subject_type === 'เพิ่มเติม' ? 'เพิ่มเติม' : 'พื้นฐาน') : String(existing.subject_type),
+        credits,
+        ratioFormative,
+        ratioFinal,
+        String(body?.teacher_name ?? existing.teacher_name),
+        body?.term1_units ? JSON.stringify(body.term1_units) : String(existing.term1_units),
+        body?.term2_units ? JSON.stringify(body.term2_units) : String(existing.term2_units),
+        id,
+        school.id,
+      ]
     );
 
-    const updated = db.prepare(`SELECT * FROM subjects WHERE id = ?`).get(id) as Record<string, unknown>;
+    const updated = (await queryOne<Record<string, unknown>>(
+      `SELECT * FROM subjects WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    ))!;
     return NextResponse.json({ subject: parseSubjectRow(updated) });
   } catch (err) {
     return handleApiError(err);
@@ -149,8 +160,7 @@ export async function DELETE(req: NextRequest) {
     if (!id) {
       return NextResponse.json({ error: 'กรุณาระบุ id วิชา' }, { status: 400 });
     }
-    const db = getSchoolDb(school.folder_name);
-    db.prepare(`DELETE FROM subjects WHERE id = ?`).run(id);
+    await execSql(`DELETE FROM subjects WHERE id = ? AND school_id = ?`, [id, school.id]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     return handleApiError(err);

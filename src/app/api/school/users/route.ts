@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSystemDb, UserRecord, UserRole, writeAuditLog } from '@/lib/db/system';
+import { execSql, queryOne, queryRows } from '@/lib/db/mysql';
+import { UserRecord, UserRole, writeAuditLog } from '@/lib/db/system';
 import { handleApiError } from '@/lib/api-utils';
 
 const ALLOWED_SCHOOL_ROLES: UserRole[] = ['school_admin', 'academic', 'teacher'];
@@ -16,13 +17,11 @@ export async function GET(req: NextRequest) {
       requestedSchoolId
     );
 
-    const db = getSystemDb();
-    const users = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at
-         FROM users WHERE school_id = ? ORDER BY created_at DESC`
-      )
-      .all(school.id);
+    const users = await queryRows(
+      `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at
+       FROM users WHERE school_id = ? ORDER BY created_at DESC`,
+      [school.id]
+    );
 
     return NextResponse.json({ school, users });
   } catch (err) {
@@ -54,8 +53,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'บทบาทผู้ใช้งานไม่ถูกต้อง' }, { status: 400 });
     }
 
-    const db = getSystemDb();
-    const existing = db.prepare(`SELECT id FROM users WHERE username = ?`).get(username);
+    const existing = await queryOne<{ id: string }>(`SELECT id FROM users WHERE username = ?`, [username]);
     if (existing) {
       return NextResponse.json({ error: 'ชื่อผู้ใช้งาน (Username) นี้ถูกใช้ไปแล้ว' }, { status: 409 });
     }
@@ -64,19 +62,19 @@ export async function POST(req: NextRequest) {
     const now = new Date().toISOString();
     const hash = bcrypt.hashSync(password, 10);
 
-    db.prepare(`
-      INSERT INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-    `).run(id, school.id, username, full_name, email, role, position, assigned_class_ids, hash, now, now);
+    await execSql(
+      `INSERT INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+      [id, school.id, username, full_name, email, role, position, assigned_class_ids, hash, now, now]
+    );
 
-    const created = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at
-         FROM users WHERE id = ?`
-      )
-      .get(id) as unknown as Omit<UserRecord, 'password_hash'>;
+    const created = (await queryOne<Omit<UserRecord, 'password_hash'>>(
+      `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at
+       FROM users WHERE id = ?`,
+      [id]
+    ))!;
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

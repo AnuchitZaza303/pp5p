@@ -8,14 +8,14 @@ export async function GET(
   context: { params: Promise<{ slug: string }> }
 ) {
   try {
-    ensureDemoSeedData();
+    await ensureDemoSeedData();
     const { slug } = await context.params;
-    const school = getSchoolBySlug(slug);
+    const school = await getSchoolBySlug(slug);
     if (!school) {
       return NextResponse.json({ error: 'ไม่พบลิงก์เข้าใช้งานสำหรับโรงเรียนนี้' }, { status: 404 });
     }
 
-    const site = getSiteSettings();
+    const site = await getSiteSettings();
     return NextResponse.json({
       school: {
         id: school.id,

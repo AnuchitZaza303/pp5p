@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireRole } from '@/lib/auth';
+import { queryRows } from '@/lib/db/mysql';
 import {
-  ensureSchoolSlugSchema,
   getSiteSettings,
-  getSystemDb,
   registerSchoolWithAdmin,
   SchoolRecord,
   writeAuditLog,
@@ -14,24 +13,20 @@ import { handleApiError } from '@/lib/api-utils';
 export async function GET() {
   try {
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
-    const db = getSystemDb();
-    ensureSchoolSlugSchema(db);
 
-    const schools = db
-      .prepare(`SELECT * FROM schools ORDER BY created_at DESC`)
-      .all() as unknown as SchoolRecord[];
+    const schools = await queryRows<SchoolRecord>(
+      `SELECT * FROM schools ORDER BY created_at DESC`
+    );
 
-    const userCounts = db
-      .prepare(`SELECT school_id, COUNT(*) AS cnt FROM users WHERE school_id IS NOT NULL GROUP BY school_id`)
-      .all() as Array<{ school_id: string; cnt: number }>;
-    const countMap = new Map(userCounts.map((r) => [r.school_id, r.cnt]));
+    const userCounts = await queryRows<{ school_id: string; cnt: number }>(
+      `SELECT school_id, COUNT(*) AS cnt FROM users WHERE school_id IS NOT NULL GROUP BY school_id`
+    );
+    const countMap = new Map(userCounts.map((r) => [r.school_id, Number(r.cnt)]));
 
-    const adminCounts = db
-      .prepare(
-        `SELECT school_id, COUNT(*) AS cnt FROM users WHERE school_id IS NOT NULL AND role = 'school_admin' GROUP BY school_id`
-      )
-      .all() as Array<{ school_id: string; cnt: number }>;
-    const adminCountMap = new Map(adminCounts.map((r) => [r.school_id, r.cnt]));
+    const adminCounts = await queryRows<{ school_id: string; cnt: number }>(
+      `SELECT school_id, COUNT(*) AS cnt FROM users WHERE school_id IS NOT NULL AND role = 'school_admin' GROUP BY school_id`
+    );
+    const adminCountMap = new Map(adminCounts.map((r) => [r.school_id, Number(r.cnt)]));
 
     const enriched = schools.map((s) => ({
       ...s,
@@ -43,7 +38,7 @@ export async function GET() {
     return NextResponse.json({
       actor: ctx.user,
       schools: enriched,
-      siteSettings: getSiteSettings(),
+      siteSettings: await getSiteSettings(),
     });
   } catch (err) {
     return handleApiError(err);
@@ -68,7 +63,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const result = registerSchoolWithAdmin({
+    const result = await registerSchoolWithAdmin({
       school_code,
       name,
       folder_name: body?.folder_name,
@@ -84,7 +79,7 @@ export async function POST(req: NextRequest) {
       admin_position: body?.admin_position,
     });
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

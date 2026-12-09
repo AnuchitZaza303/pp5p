@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSchoolDb } from '@/lib/db/school';
+import { execSql } from '@/lib/db/mysql';
 import { writeAuditLog } from '@/lib/db/system';
 import { importExcelIntoClassroom } from '@/lib/excel-service';
 import { ensureSchoolFolders, resolveSafeSchoolFile } from '@/lib/storage';
@@ -29,35 +29,41 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'ขนาดไฟล์ Excel ต้องไม่เกิน 10 MB' }, { status: 400 });
     }
 
-    ensureSchoolFolders(school.folder_name);
     const storedName = `${Date.now()}_${crypto.randomUUID().slice(0, 8)}.xlsx`;
-    const filePath = resolveSafeSchoolFile(school.folder_name, 'uploads', storedName);
     const buffer = Buffer.from(await file.arrayBuffer());
-    fs.writeFileSync(filePath, buffer);
+    try {
+      ensureSchoolFolders(school.folder_name);
+      const filePath = resolveSafeSchoolFile(school.folder_name, 'uploads', storedName);
+      fs.writeFileSync(filePath, buffer);
+    } catch {
+      // Read-only serverless filesystem fallback relies on MySQL LONGBLOB
+    }
 
-    const db = getSchoolDb(school.folder_name);
     const fileId = crypto.randomUUID();
-    db.prepare(`
-      INSERT INTO school_files (id, category, filename, original_name, mime_type, size_bytes, uploaded_by, description, created_at)
-      VALUES (?, 'uploads', ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      fileId,
-      storedName,
-      file.name,
-      file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      buffer.length,
-      ctx.user.full_name,
-      'นำเข้าข้อมูลจากไฟล์ Excel ปพ.5-6',
-      new Date().toISOString()
+    await execSql(
+      `INSERT INTO school_files (id, school_id, category, filename, original_name, mime_type, size_bytes, uploaded_by, description, file_data, created_at)
+       VALUES (?, ?, 'uploads', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        fileId,
+        school.id,
+        storedName,
+        file.name,
+        file.type || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer.length,
+        ctx.user.full_name,
+        'นำเข้าข้อมูลจากไฟล์ Excel ปพ.5-6',
+        buffer,
+        new Date().toISOString(),
+      ]
     );
 
     const imported = await importExcelIntoClassroom({
-      db,
+      schoolId: school.id,
       classroomId,
       buffer,
     });
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

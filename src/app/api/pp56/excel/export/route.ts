@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSchoolDb } from '@/lib/db/school';
 import { writeAuditLog } from '@/lib/db/system';
 import { exportClassroomToExcel } from '@/lib/excel-service';
 import { handleApiError } from '@/lib/api-utils';
@@ -17,15 +16,14 @@ export async function POST(req: NextRequest) {
     if (!classroomId) {
       return NextResponse.json({ error: 'กรุณาระบุ classroomId' }, { status: 400 });
     }
-    const db = getSchoolDb(school.folder_name);
     const result = await exportClassroomToExcel({
-      db,
+      schoolId: school.id,
       folderName: school.folder_name,
       classroomId,
       actorName: ctx.user.full_name,
     });
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

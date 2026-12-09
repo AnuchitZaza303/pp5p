@@ -1,7 +1,8 @@
 import bcrypt from 'bcryptjs';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireRole } from '@/lib/auth';
-import { getSystemDb, UserRecord, writeAuditLog } from '@/lib/db/system';
+import { execSql, queryOne } from '@/lib/db/mysql';
+import { UserRecord, writeAuditLog } from '@/lib/db/system';
 import { handleApiError } from '@/lib/api-utils';
 
 export async function PATCH(
@@ -12,11 +13,11 @@ export async function PATCH(
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id, adminId } = await context.params;
     const body = await req.json();
-    const db = getSystemDb();
 
-    const target = db
-      .prepare(`SELECT * FROM users WHERE id = ? AND school_id = ? AND role = 'school_admin'`)
-      .get(adminId, id) as unknown as UserRecord | undefined;
+    const target = await queryOne<UserRecord>(
+      `SELECT * FROM users WHERE id = ? AND school_id = ? AND role = 'school_admin'`,
+      [adminId, id]
+    );
     if (!target) {
       return NextResponse.json({ error: 'ไม่พบบัญชีแอดมินโรงเรียนนี้' }, { status: 404 });
     }
@@ -41,19 +42,19 @@ export async function PATCH(
     }
 
     const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE users
-      SET full_name = ?, email = ?, position = ?, is_active = ?, password_hash = ?, updated_at = ?
-      WHERE id = ? AND school_id = ?
-    `).run(full_name, email, position, is_active, password_hash, now, adminId, id);
+    await execSql(
+      `UPDATE users
+       SET full_name = ?, email = ?, position = ?, is_active = ?, password_hash = ?, updated_at = ?
+       WHERE id = ? AND school_id = ?`,
+      [full_name, email, position, is_active, password_hash, now, adminId, id]
+    );
 
-    const updated = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, is_active, created_at, updated_at FROM users WHERE id = ?`
-      )
-      .get(adminId);
+    const updated = await queryOne(
+      `SELECT id, school_id, username, full_name, email, role, position, is_active, created_at, updated_at FROM users WHERE id = ?`,
+      [adminId]
+    );
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,
@@ -75,30 +76,29 @@ export async function DELETE(
   try {
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id, adminId } = await context.params;
-    const db = getSystemDb();
 
-    const target = db
-      .prepare(`SELECT * FROM users WHERE id = ? AND school_id = ? AND role = 'school_admin'`)
-      .get(adminId, id) as unknown as UserRecord | undefined;
+    const target = await queryOne<UserRecord>(
+      `SELECT * FROM users WHERE id = ? AND school_id = ? AND role = 'school_admin'`,
+      [adminId, id]
+    );
     if (!target) {
       return NextResponse.json({ error: 'ไม่พบบัญชีแอดมินโรงเรียนนี้' }, { status: 404 });
     }
 
-    const cntRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM users WHERE school_id = ? AND role = 'school_admin'`
-      )
-      .get(id) as { cnt: number };
-    if ((cntRow?.cnt ?? 0) <= 1) {
+    const cntRow = await queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM users WHERE school_id = ? AND role = 'school_admin'`,
+      [id]
+    );
+    if (Number(cntRow?.cnt ?? 0) <= 1) {
       return NextResponse.json(
         { error: 'ไม่สามารถลบได้ ต้องมีบัญชีแอดมินโรงเรียนเหลืออย่างน้อย 1 บัญชี' },
         { status: 400 }
       );
     }
 
-    db.prepare(`DELETE FROM users WHERE id = ? AND school_id = ?`).run(adminId, id);
+    await execSql(`DELETE FROM users WHERE id = ? AND school_id = ?`, [adminId, id]);
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

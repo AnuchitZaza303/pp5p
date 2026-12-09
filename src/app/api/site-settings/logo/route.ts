@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { NextResponse } from 'next/server';
-import { getSiteSettings } from '@/lib/db/system';
+import { getSiteLogoBinary, getSiteSettings } from '@/lib/db/system';
 import { resolveSafeBrandingFile } from '@/lib/storage';
 import { handleApiError } from '@/lib/api-utils';
 
@@ -14,7 +14,19 @@ const MIME_BY_EXT: Record<string, string> = {
 
 export async function GET() {
   try {
-    const settings = getSiteSettings();
+    const binary = await getSiteLogoBinary();
+    if (binary?.logo_data && binary.logo_data.length > 0) {
+      return new NextResponse(new Uint8Array(binary.logo_data), {
+        status: 200,
+        headers: {
+          'Content-Type': binary.logo_mime || 'application/octet-stream',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+
+    const settings = await getSiteSettings();
     if (!settings.logo_filename) {
       return NextResponse.json({ error: 'No custom logo configured' }, { status: 404 });
     }

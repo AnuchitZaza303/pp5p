@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireRole } from '@/lib/auth';
-import { getSystemDb, SchoolRecord, writeAuditLog } from '@/lib/db/system';
+import { queryOne } from '@/lib/db/mysql';
+import { SchoolRecord, writeAuditLog } from '@/lib/db/system';
 import {
-  createSchoolDbSnapshotBuffer,
+  createSchoolSqlBackupBuffer,
   inspectSchoolDatabase,
   optimizeSchoolDatabase,
   repairSchoolFolders,
@@ -18,38 +19,35 @@ export async function GET(
   try {
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id } = await context.params;
-    const db = getSystemDb();
 
-    const school = db.prepare(`SELECT * FROM schools WHERE id = ?`).get(id) as unknown as
-      | SchoolRecord
-      | undefined;
+    const school = await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [id]);
     if (!school) {
       return NextResponse.json({ error: 'ไม่พบข้อมูลโรงเรียน' }, { status: 404 });
     }
 
     const download = req.nextUrl.searchParams.get('download') === '1';
     if (download) {
-      const buffer = createSchoolDbSnapshotBuffer(school.folder_name);
+      const buffer = await createSchoolSqlBackupBuffer(school.id, school.school_code);
       const safeCode = school.school_code.replace(/[^a-zA-Z0-9_-]/g, '') || 'school';
-      writeAuditLog({
+      await writeAuditLog({
         actorId: ctx.user.id,
         actorUsername: ctx.user.username,
         actorRole: ctx.user.role,
         schoolId: id,
         action: 'BACKUP_SCHOOL_DB',
-        details: `สำรองไฟล์ฐานข้อมูล school.db ของโรงเรียน ${school.name}`,
+        details: `สำรองไฟล์ฐานข้อมูล MySQL (.sql) ของโรงเรียน ${school.name}`,
       });
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
-          'Content-Type': 'application/x-sqlite3',
-          'Content-Disposition': `attachment; filename="school_${safeCode}_backup.db"`,
+          'Content-Type': 'application/sql; charset=utf-8',
+          'Content-Disposition': `attachment; filename="school_${safeCode}_backup.sql"`,
           'Cache-Control': 'no-store',
         },
       });
     }
 
-    const inspection = inspectSchoolDatabase(school.folder_name);
+    const inspection = await inspectSchoolDatabase(school.id, school.folder_name);
     const folderStats = getSchoolFolderStats(school.folder_name);
 
     return NextResponse.json({
@@ -71,27 +69,24 @@ export async function POST(
     const { id } = await context.params;
     const body = await req.json();
     const action = String(body?.action || '');
-    const db = getSystemDb();
 
-    const school = db.prepare(`SELECT * FROM schools WHERE id = ?`).get(id) as unknown as
-      | SchoolRecord
-      | undefined;
+    const school = await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [id]);
     if (!school) {
       return NextResponse.json({ error: 'ไม่พบข้อมูลโรงเรียน' }, { status: 404 });
     }
 
     if (action === 'vacuum') {
-      const inspection = optimizeSchoolDatabase(school.folder_name);
-      writeAuditLog({
+      const inspection = await optimizeSchoolDatabase(school.id, school.folder_name);
+      await writeAuditLog({
         actorId: ctx.user.id,
         actorUsername: ctx.user.username,
         actorRole: ctx.user.role,
         schoolId: id,
         action: 'OPTIMIZE_SCHOOL_DB',
-        details: `บีบอัดและปรับแต่งฐานข้อมูล (VACUUM) ของโรงเรียน ${school.name}`,
+        details: `วิเคราะห์และปรับแต่งตารางฐานข้อมูล MySQL ของโรงเรียน ${school.name}`,
       });
       return NextResponse.json({
-        message: 'บีบอัดและปรับแต่งฐานข้อมูลเรียบร้อยแล้ว',
+        message: 'วิเคราะห์และปรับแต่งตารางฐานข้อมูล MySQL เรียบร้อยแล้ว',
         inspection,
         folderStats: getSchoolFolderStats(school.folder_name),
       });
@@ -99,8 +94,8 @@ export async function POST(
 
     if (action === 'repair_folders') {
       const repaired = repairSchoolFolders(school.folder_name);
-      const inspection = inspectSchoolDatabase(school.folder_name);
-      writeAuditLog({
+      const inspection = await inspectSchoolDatabase(school.id, school.folder_name);
+      await writeAuditLog({
         actorId: ctx.user.id,
         actorUsername: ctx.user.username,
         actorRole: ctx.user.role,
@@ -119,13 +114,12 @@ export async function POST(
     }
 
     if (action === 'reset_db') {
-      const adminRow = db
-        .prepare(
-          `SELECT full_name FROM users WHERE school_id = ? AND role = 'school_admin' ORDER BY created_at ASC LIMIT 1`
-        )
-        .get(id) as { full_name?: string } | undefined;
+      const adminRow = await queryOne<{ full_name?: string }>(
+        `SELECT full_name FROM users WHERE school_id = ? AND role = 'school_admin' ORDER BY created_at ASC LIMIT 1`,
+        [id]
+      );
 
-      const inspection = resetSchoolDatabase(school.folder_name, {
+      const inspection = await resetSchoolDatabase(school.id, school.folder_name, {
         schoolCode: school.school_code,
         schoolName: school.name,
         affiliation: school.affiliation,
@@ -134,16 +128,16 @@ export async function POST(
         province: school.province,
         adminName: adminRow?.full_name || 'ผู้ดูแลระบบโรงเรียน',
       });
-      writeAuditLog({
+      await writeAuditLog({
         actorId: ctx.user.id,
         actorUsername: ctx.user.username,
         actorRole: ctx.user.role,
         schoolId: id,
         action: 'RESET_SCHOOL_DB',
-        details: `รีเซ็ตฐานข้อมูล school.db ของโรงเรียน ${school.name} กลับเป็นค่าเริ่มต้น`,
+        details: `รีเซ็ตข้อมูลโรงเรียน ${school.name} ในฐานข้อมูล MySQL กลับเป็นค่าเริ่มต้น`,
       });
       return NextResponse.json({
-        message: 'รีเซ็ตฐานข้อมูลโรงเรียนกลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว',
+        message: 'รีเซ็ตข้อมูลโรงเรียนกลับเป็นค่าเริ่มต้นเรียบร้อยแล้ว',
         inspection,
         folderStats: getSchoolFolderStats(school.folder_name),
       });

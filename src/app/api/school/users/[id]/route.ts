@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSystemDb, UserRecord, UserRole, writeAuditLog } from '@/lib/db/system';
+import { execSql, queryOne } from '@/lib/db/mysql';
+import { UserRecord, UserRole, writeAuditLog } from '@/lib/db/system';
 import { handleApiError } from '@/lib/api-utils';
 
 const ALLOWED_SCHOOL_ROLES: UserRole[] = ['school_admin', 'academic', 'teacher'];
@@ -19,10 +20,10 @@ export async function PATCH(
       body?.schoolId
     );
 
-    const db = getSystemDb();
-    const target = db
-      .prepare(`SELECT * FROM users WHERE id = ? AND school_id = ?`)
-      .get(id, school.id) as unknown as UserRecord | undefined;
+    const target = await queryOne<UserRecord>(
+      `SELECT * FROM users WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    );
 
     if (!target) {
       return NextResponse.json({ error: 'ไม่พบผู้ใช้งานในโรงเรียนนี้' }, { status: 404 });
@@ -44,20 +45,20 @@ export async function PATCH(
         : target.password_hash;
 
     const now = new Date().toISOString();
-    db.prepare(`
-      UPDATE users
-      SET full_name = ?, email = ?, role = ?, position = ?, assigned_class_ids = ?, password_hash = ?, is_active = ?, updated_at = ?
-      WHERE id = ? AND school_id = ?
-    `).run(full_name, email, role, position, assigned_class_ids, password_hash, is_active, now, id, school.id);
+    await execSql(
+      `UPDATE users
+       SET full_name = ?, email = ?, role = ?, position = ?, assigned_class_ids = ?, password_hash = ?, is_active = ?, updated_at = ?
+       WHERE id = ? AND school_id = ?`,
+      [full_name, email, role, position, assigned_class_ids, password_hash, is_active, now, id, school.id]
+    );
 
-    const updated = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at
-         FROM users WHERE id = ?`
-      )
-      .get(id);
+    const updated = await queryOne(
+      `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at
+       FROM users WHERE id = ?`,
+      [id]
+    );
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,
@@ -89,18 +90,18 @@ export async function DELETE(
       return NextResponse.json({ error: 'ไม่สามารถลบบัญชีที่กำลังเข้าสู่ระบบอยู่ได้' }, { status: 400 });
     }
 
-    const db = getSystemDb();
-    const target = db
-      .prepare(`SELECT * FROM users WHERE id = ? AND school_id = ?`)
-      .get(id, school.id) as unknown as UserRecord | undefined;
+    const target = await queryOne<UserRecord>(
+      `SELECT * FROM users WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    );
 
     if (!target) {
       return NextResponse.json({ error: 'ไม่พบผู้ใช้งานในโรงเรียนนี้' }, { status: 404 });
     }
 
-    db.prepare(`DELETE FROM users WHERE id = ? AND school_id = ?`).run(id, school.id);
+    await execSql(`DELETE FROM users WHERE id = ? AND school_id = ?`, [id, school.id]);
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

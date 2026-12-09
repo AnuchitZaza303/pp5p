@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireRole } from '@/lib/auth';
-import { getSystemDb, SchoolRecord, writeAuditLog } from '@/lib/db/system';
+import { execSql, queryOne, queryRows } from '@/lib/db/mysql';
+import { SchoolRecord, writeAuditLog } from '@/lib/db/system';
 import { handleApiError } from '@/lib/api-utils';
 
 export async function GET(
@@ -12,33 +13,28 @@ export async function GET(
   try {
     requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id } = await context.params;
-    const db = getSystemDb();
 
-    const school = db.prepare(`SELECT * FROM schools WHERE id = ?`).get(id) as unknown as
-      | SchoolRecord
-      | undefined;
+    const school = await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [id]);
     if (!school) {
       return NextResponse.json({ error: 'ไม่พบข้อมูลโรงเรียน' }, { status: 404 });
     }
 
-    const admins = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, is_active, created_at, updated_at
-         FROM users WHERE school_id = ? AND role = 'school_admin'
-         ORDER BY created_at ASC`
-      )
-      .all(id);
+    const admins = await queryRows(
+      `SELECT id, school_id, username, full_name, email, role, position, is_active, created_at, updated_at
+       FROM users WHERE school_id = ? AND role = 'school_admin'
+       ORDER BY created_at ASC`,
+      [id]
+    );
 
-    const staffCountRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM users WHERE school_id = ? AND role != 'school_admin'`
-      )
-      .get(id) as { cnt: number };
+    const staffCountRow = await queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM users WHERE school_id = ? AND role != 'school_admin'`,
+      [id]
+    );
 
     return NextResponse.json({
       school,
       admins,
-      staffCount: staffCountRow?.cnt ?? 0,
+      staffCount: Number(staffCountRow?.cnt ?? 0),
     });
   } catch (err) {
     return handleApiError(err);
@@ -53,11 +49,8 @@ export async function POST(
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id } = await context.params;
     const body = await req.json();
-    const db = getSystemDb();
 
-    const school = db.prepare(`SELECT * FROM schools WHERE id = ?`).get(id) as unknown as
-      | SchoolRecord
-      | undefined;
+    const school = await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [id]);
     if (!school) {
       return NextResponse.json({ error: 'ไม่พบข้อมูลโรงเรียน' }, { status: 404 });
     }
@@ -81,7 +74,7 @@ export async function POST(
       );
     }
 
-    const dup = db.prepare(`SELECT id FROM users WHERE username = ?`).get(username);
+    const dup = await queryOne<{ id: string }>(`SELECT id FROM users WHERE username = ?`, [username]);
     if (dup) {
       return NextResponse.json({ error: 'Username นี้ถูกใช้งานแล้ว' }, { status: 409 });
     }
@@ -90,18 +83,18 @@ export async function POST(
     const now = new Date().toISOString();
     const hash = bcrypt.hashSync(password, 10);
 
-    db.prepare(`
-      INSERT INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'school_admin', ?, '[]', ?, 1, ?, ?)
-    `).run(adminId, id, username, full_name, email, position, hash, now, now);
+    await execSql(
+      `INSERT INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'school_admin', ?, '[]', ?, 1, ?, ?)`,
+      [adminId, id, username, full_name, email, position, hash, now, now]
+    );
 
-    const created = db
-      .prepare(
-        `SELECT id, school_id, username, full_name, email, role, position, is_active, created_at, updated_at FROM users WHERE id = ?`
-      )
-      .get(adminId);
+    const created = await queryOne(
+      `SELECT id, school_id, username, full_name, email, role, position, is_active, created_at, updated_at FROM users WHERE id = ?`,
+      [adminId]
+    );
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

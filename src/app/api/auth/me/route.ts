@@ -6,7 +6,7 @@ import { handleApiError } from '@/lib/api-utils';
 
 export async function GET(req: NextRequest) {
   try {
-    ensureDemoSeedData();
+    await ensureDemoSeedData();
     const rawScope = req.nextUrl.searchParams.get('scope');
     if (rawScope !== 'super_admin' && rawScope !== 'school') {
       return NextResponse.json({ authenticated: false, user: null, school: null });

@@ -8,6 +8,13 @@ import { resolveSafeBrandingFile } from '@/lib/storage';
 import { handleApiError } from '@/lib/api-utils';
 
 const ALLOWED_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.svg']);
+const MIME_BY_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+};
 const MAX_LOGO_BYTES = 10 * 1024 * 1024; // 10 MB
 
 function removeOldLogo(filename: string) {
@@ -27,20 +34,22 @@ export async function PATCH(req: NextRequest) {
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const body = await req.json();
 
-    const current = getSiteSettings();
+    const current = await getSiteSettings();
     let nextLogoFilename = current.logo_filename;
     if (body?.resetLogo === true) {
       removeOldLogo(current.logo_filename);
       nextLogoFilename = '';
     }
 
-    const updated = updateSiteSettings({
+    const updated = await updateSiteSettings({
       site_name: body?.site_name !== undefined ? String(body.site_name) : undefined,
       site_subtitle: body?.site_subtitle !== undefined ? String(body.site_subtitle) : undefined,
       logo_filename: body?.resetLogo === true ? nextLogoFilename : undefined,
+      logo_mime: body?.resetLogo === true ? '' : undefined,
+      logo_data: body?.resetLogo === true ? null : undefined,
     });
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,
@@ -76,16 +85,25 @@ export async function POST(req: NextRequest) {
     }
 
     const filename = `site-logo-${crypto.randomUUID().slice(0, 8)}${ext}`;
-    const targetPath = resolveSafeBrandingFile(filename);
+    const mime = MIME_BY_EXT[ext] || file.type || 'application/octet-stream';
     const buffer = Buffer.from(await file.arrayBuffer());
-    fs.writeFileSync(targetPath, buffer);
+    try {
+      const targetPath = resolveSafeBrandingFile(filename);
+      fs.writeFileSync(targetPath, buffer);
+    } catch {
+      // Serverless/read-only filesystem fallback relies on MySQL BLOB
+    }
 
-    const prev = getSiteSettings();
+    const prev = await getSiteSettings();
     removeOldLogo(prev.logo_filename);
 
-    const updated = updateSiteSettings({ logo_filename: filename });
+    const updated = await updateSiteSettings({
+      logo_filename: filename,
+      logo_mime: mime,
+      logo_data: buffer,
+    });
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

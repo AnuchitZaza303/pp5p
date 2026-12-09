@@ -1,17 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'node:fs';
 import { getAuthContext, requireSchoolContext } from '@/lib/auth';
-import { getSchoolDb } from '@/lib/db/school';
+import { execSql, queryOne } from '@/lib/db/mysql';
 import { FileCategory, resolveSafeSchoolFile } from '@/lib/storage';
 import { handleApiError } from '@/lib/api-utils';
 
 interface SchoolFileRow {
   id: string;
+  school_id: string;
   category: FileCategory;
   filename: string;
   original_name: string;
   mime_type: string;
   size_bytes: number;
+  file_data: Buffer | null;
 }
 
 export async function GET(
@@ -27,22 +29,37 @@ export async function GET(
       requestedSchoolId
     );
 
-    const db = getSchoolDb(school.folder_name);
-    const fileRow = db.prepare(`SELECT * FROM school_files WHERE id = ?`).get(id) as unknown as
-      | SchoolFileRow
-      | undefined;
+    const fileRow = await queryOne<SchoolFileRow>(
+      `SELECT id, school_id, category, filename, original_name, mime_type, size_bytes, file_data
+       FROM school_files WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    );
 
     if (!fileRow) {
       return NextResponse.json({ error: 'ไม่พบไฟล์ในโฟลเดอร์ของโรงเรียน' }, { status: 404 });
     }
 
-    const filePath = resolveSafeSchoolFile(school.folder_name, fileRow.category, fileRow.filename);
-    if (!fs.existsSync(filePath)) {
-      return NextResponse.json({ error: 'ไฟล์สูญหายจากโฟลเดอร์โรงเรียน' }, { status: 404 });
+    let buffer: Buffer | null =
+      fileRow.file_data && Buffer.isBuffer(fileRow.file_data) && fileRow.file_data.length > 0
+        ? fileRow.file_data
+        : null;
+
+    if (!buffer) {
+      try {
+        const filePath = resolveSafeSchoolFile(school.folder_name, fileRow.category, fileRow.filename);
+        if (fs.existsSync(filePath)) {
+          buffer = fs.readFileSync(filePath);
+        }
+      } catch {
+        // ignore disk fallback errors
+      }
     }
 
-    const buffer = fs.readFileSync(filePath);
-    return new NextResponse(buffer, {
+    if (!buffer) {
+      return NextResponse.json({ error: 'ไฟล์สูญหายจากฐานข้อมูลและโฟลเดอร์โรงเรียน' }, { status: 404 });
+    }
+
+    return new NextResponse(new Uint8Array(buffer), {
       status: 200,
       headers: {
         'Content-Type': fileRow.mime_type || 'application/octet-stream',
@@ -67,20 +84,25 @@ export async function DELETE(
       requestedSchoolId
     );
 
-    const db = getSchoolDb(school.folder_name);
-    const fileRow = db.prepare(`SELECT * FROM school_files WHERE id = ?`).get(id) as unknown as
-      | SchoolFileRow
-      | undefined;
+    const fileRow = await queryOne<Omit<SchoolFileRow, 'file_data'>>(
+      `SELECT id, school_id, category, filename, original_name, mime_type, size_bytes
+       FROM school_files WHERE id = ? AND school_id = ?`,
+      [id, school.id]
+    );
 
     if (!fileRow) {
       return NextResponse.json({ error: 'ไม่พบไฟล์ในโฟลเดอร์ของโรงเรียน' }, { status: 404 });
     }
 
-    const filePath = resolveSafeSchoolFile(school.folder_name, fileRow.category, fileRow.filename);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    try {
+      const filePath = resolveSafeSchoolFile(school.folder_name, fileRow.category, fileRow.filename);
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // ignore disk cleanup failures
     }
-    db.prepare(`DELETE FROM school_files WHERE id = ?`).run(id);
+    await execSql(`DELETE FROM school_files WHERE id = ? AND school_id = ?`, [id, school.id]);
 
     return NextResponse.json({ ok: true });
   } catch (err) {

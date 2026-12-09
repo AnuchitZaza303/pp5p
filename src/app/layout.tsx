@@ -14,7 +14,7 @@ const sarabun = Sarabun({
 
 export async function generateMetadata(): Promise<Metadata> {
   try {
-    const settings = getSiteSettings();
+    const settings = await getSiteSettings();
     return {
       title: `${settings.site_name} — ${settings.site_subtitle || 'ระบบบริหารจัดการ ปพ.5 – ปพ.6 ออนไลน์'}`,
       description:

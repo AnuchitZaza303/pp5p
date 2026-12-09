@@ -344,7 +344,7 @@ export default function SuperAdminPage() {
 
   async function handleDeleteSchool(s: SchoolItem) {
     const ok = window.confirm(
-      `ยืนยันการลบโรงเรียน "${s.name}" (${s.school_code})?\n\nระบบจะลบบัญชีผู้ใช้ทั้งหมดของโรงเรียนนี้ ฐานข้อมูล school.db และโฟลเดอร์:\n${s.folderStats.folderPath}\nออกจากเครื่องถาวรโดยอัตโนมัติ`
+      `ยืนยันการลบโรงเรียน "${s.name}" (${s.school_code})?\n\nระบบจะลบบัญชีผู้ใช้ ข้อมูล ปพ.5–6 ในฐานข้อมูล MySQL และโฟลเดอร์:\n${s.folderStats.folderPath}\nออกจากระบบถาวรโดยอัตโนมัติ`
     );
     if (!ok) return;
     const res = await fetch(`/api/super-admin/schools/${s.id}`, { method: 'DELETE' });
@@ -456,7 +456,7 @@ export default function SuperAdminPage() {
     const targetSchool = schools.find((s) => s.id === selectedSchoolId);
     if (action === 'reset_db') {
       const confirmed = window.confirm(
-        `คำเตือน: ยืนยันการรีเซ็ตฐานข้อมูลของ "${targetSchool?.name || ''}"?\n\nข้อมูลนักเรียน คะแนน และเวลาเรียนทั้งหมดใน school.db จะถูกล้างกลับเป็นค่าเริ่มต้น (บัญชีแอดมินโรงเรียนยังคงอยู่)`
+        `คำเตือน: ยืนยันการรีเซ็ตข้อมูลของ "${targetSchool?.name || ''}"?\n\nข้อมูลนักเรียน คะแนน และเวลาเรียนทั้งหมดในฐานข้อมูล MySQL จะถูกล้างกลับเป็นค่าเริ่มต้น (บัญชีแอดมินโรงเรียนยังคงอยู่)`
       );
       if (!confirmed) return;
     }
@@ -785,7 +785,7 @@ export default function SuperAdminPage() {
                 <div>
                   <h2 className="text-base font-bold text-slate-900">รายชื่อโรงเรียนและโฟลเดอร์แยกอิสระ</h2>
                   <div className="text-xs text-slate-500 mt-1">
-                    เพิ่มหรือลบโรงเรียน ระบบจะสร้างและลบโฟลเดอร์ + ฐานข้อมูล school.db ให้อัตโนมัติโดยไม่ปะปนกัน
+                    เพิ่มหรือลบโรงเรียน ระบบจะสร้างและลบโฟลเดอร์ + ข้อมูลเฉพาะของโรงเรียนใน MySQL ให้อัตโนมัติโดยไม่ปะปนกัน
                   </div>
                 </div>
                 <div className="cs-search-box min-w-[240px]">
@@ -805,7 +805,7 @@ export default function SuperAdminPage() {
                     <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
                       <th className="px-4 py-2.5">รหัส / ชื่อโรงเรียน</th>
                       <th className="px-3 py-2.5">ลิงก์เข้าใช้งาน (URL)</th>
-                      <th className="px-3 py-2.5">โฟลเดอร์ &amp; school.db</th>
+                      <th className="px-3 py-2.5">โฟลเดอร์แยกอิสระ &amp; MySQL</th>
                       <th className="px-3 py-2.5 text-center">แอดมิน</th>
                       <th className="px-3 py-2.5 text-center">สถานะ</th>
                       <th className="px-4 py-2.5 text-right">จัดการ</th>
@@ -922,7 +922,7 @@ export default function SuperAdminPage() {
                                   setActiveSection('databases');
                                 }}
                                 className="rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 px-2.5 py-1 text-xs font-semibold"
-                                title="จัดการฐานข้อมูล school.db"
+                                title="จัดการฐานข้อมูล MySQL ของโรงเรียน"
                               >
                                 <i className="fa-solid fa-database mr-1" /> ฐานข้อมูล
                               </button>
@@ -1076,7 +1076,7 @@ export default function SuperAdminPage() {
                 <div>
                   <h2 className="text-base font-bold text-slate-900">ตรวจสอบและจัดการฐานข้อมูลรายโรงเรียน</h2>
                   <div className="text-xs text-slate-500 mt-1">
-                    แต่ละโรงเรียนมีไฟล์ SQLite (<span className="font-mono">school.db</span>) และโฟลเดอร์แยกอิสระจากกัน
+                    แต่ละโรงเรียนมีข้อมูลแยกอิสระใน MySQL (ผูกตาม <span className="font-mono">school_id</span>) และโฟลเดอร์เก็บไฟล์แยกออกจากกัน
                   </div>
                 </div>
                 <select
@@ -1138,7 +1138,7 @@ export default function SuperAdminPage() {
                           </div>
                         </div>
                         <div className="flex justify-between border-b border-slate-100 py-1.5">
-                          <span className="text-slate-500">ขนาดไฟล์ school.db</span>
+                          <span className="text-slate-500">ขนาดข้อมูลใน MySQL (ประมาณ)</span>
                           <span className="font-bold tabular-nums">{formatBytes(dbInspection.dbSizeBytes)}</span>
                         </div>
                         <div className="flex justify-between border-b border-slate-100 py-1.5">
@@ -1148,7 +1148,7 @@ export default function SuperAdminPage() {
                           </span>
                         </div>
                         <div className="flex justify-between border-b border-slate-100 py-1.5">
-                          <span className="text-slate-500">Journal Mode</span>
+                          <span className="text-slate-500">Storage Engine</span>
                           <span className="font-mono font-semibold">{dbInspection.journalMode}</span>
                         </div>
                         <div className="flex justify-between py-1.5">
@@ -1163,7 +1163,7 @@ export default function SuperAdminPage() {
                           className="rounded-lg bg-blue-600 hover:bg-blue-700 text-white py-2 text-xs text-center font-semibold"
                         >
                           <i className="fa-solid fa-download mr-2" />
-                          สำรอง / ดาวน์โหลดไฟล์ school.db
+                          สำรอง / ดาวน์โหลดไฟล์ Backup (.sql)
                         </a>
                         <div className="grid grid-cols-2 gap-2">
                           <button
@@ -1173,7 +1173,7 @@ export default function SuperAdminPage() {
                             className="rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 py-1.5 text-xs font-medium"
                           >
                             <i className="fa-solid fa-compress mr-1" />
-                            {runningDbAction === 'vacuum' ? 'กำลังบีบอัด...' : 'บีบอัด DB (VACUUM)'}
+                            {runningDbAction === 'vacuum' ? 'กำลังวิเคราะห์...' : 'วิเคราะห์ / ปรับแต่งตาราง (ANALYZE)'}
                           </button>
                           <button
                             type="button"
@@ -1201,14 +1201,14 @@ export default function SuperAdminPage() {
                   <div className="lg:col-span-7">
                     <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
                       <div className="py-3 px-4 border-b border-slate-100">
-                        <span className="font-bold text-sm text-slate-900">ตารางข้อมูลภายใน school.db</span>
+                        <span className="font-bold text-sm text-slate-900">ตารางข้อมูลใน MySQL ของโรงเรียนนี้</span>
                       </div>
                       <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse text-sm">
                           <thead>
                             <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
                               <th className="px-4 py-2">คำอธิบายตาราง</th>
-                              <th className="px-3 py-2">ชื่อตาราง SQLite</th>
+                              <th className="px-3 py-2">ชื่อตาราง MySQL</th>
                               <th className="px-4 py-2 text-right">จำนวนแถว</th>
                             </tr>
                           </thead>
@@ -1344,7 +1344,7 @@ export default function SuperAdminPage() {
             <div className="py-3.5 px-5 border-b border-slate-100 flex justify-between items-center">
               <div>
                 <h5 className="font-bold text-base text-slate-900">เพิ่มโรงเรียนใหม่</h5>
-                <div className="text-xs text-slate-500">สร้างโฟลเดอร์แยกอิสระ ฐานข้อมูล school.db และบัญชีแอดมินโรงเรียนอัตโนมัติ</div>
+                <div className="text-xs text-slate-500">สร้างโฟลเดอร์แยกอิสระ ข้อมูลเริ่มต้นใน MySQL และบัญชีแอดมินโรงเรียนอัตโนมัติ</div>
               </div>
               <button type="button" onClick={() => setShowAddSchoolModal(false)} className="text-slate-400 hover:text-slate-700">
                 <i className="fa-solid fa-xmark text-lg" />
@@ -1809,9 +1809,8 @@ export default function SuperAdminPage() {
                 </label>
 
                 <div className="text-xs text-slate-500 leading-relaxed">
-                  ระบบจะปิดการเชื่อมต่อ SQLite ชั่วคราว แล้วย้ายทั้ง <span className="font-mono">school.db</span>,{' '}
-                  <span className="font-mono">uploads/</span>, <span className="font-mono">exports/</span> และ{' '}
-                  <span className="font-mono">documents/</span> ไปยังโฟลเดอร์ใหม่โดยข้อมูลไม่สูญหาย
+                  ระบบจะย้ายไฟล์ใน <span className="font-mono">uploads/</span>, <span className="font-mono">exports/</span> และ{' '}
+                  <span className="font-mono">documents/</span> ไปยังโฟลเดอร์ใหม่และอัปเดตฐานข้อมูล MySQL โดยข้อมูลไม่สูญหาย
                 </div>
               </div>
               <div className="py-3 px-5 bg-slate-50 border-t border-slate-100 flex justify-end gap-2">

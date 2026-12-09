@@ -1,15 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAuthContext, requireRole } from '@/lib/auth';
+import { execSql, queryOne } from '@/lib/db/mysql';
 import {
   deleteSchoolAndFolder,
-  ensureSchoolSlugSchema,
-  getSystemDb,
   normalizeAndValidateSchoolSlug,
   renameSchoolFolderAndDb,
   SchoolRecord,
   writeAuditLog,
 } from '@/lib/db/system';
-import { getSchoolDb } from '@/lib/db/school';
 import { getSchoolFolderStats } from '@/lib/storage';
 import { handleApiError } from '@/lib/api-utils';
 
@@ -21,12 +19,8 @@ export async function PATCH(
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id } = await context.params;
     const body = await req.json();
-    const db = getSystemDb();
-    ensureSchoolSlugSchema(db);
 
-    let existing = db.prepare(`SELECT * FROM schools WHERE id = ?`).get(id) as unknown as
-      | SchoolRecord
-      | undefined;
+    let existing = await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [id]);
     if (!existing) {
       return NextResponse.json({ error: 'ไม่พบข้อมูลโรงเรียน' }, { status: 404 });
     }
@@ -34,7 +28,7 @@ export async function PATCH(
     let folderRenamedFrom: string | null = null;
     if (body?.folder_name !== undefined) {
       try {
-        const renamed = renameSchoolFolderAndDb(
+        const renamed = await renameSchoolFolderAndDb(
           id,
           String(body.folder_name),
           Boolean(body?.syncSlug)
@@ -64,7 +58,7 @@ export async function PATCH(
     let slug = existing.slug || existing.folder_name.toLowerCase();
     if (body?.slug !== undefined) {
       try {
-        slug = normalizeAndValidateSchoolSlug(db, String(body.slug), existing.folder_name, id);
+        slug = await normalizeAndValidateSchoolSlug(String(body.slug), existing.folder_name, id);
       } catch (e) {
         return NextResponse.json(
           { error: e instanceof Error ? e.message : 'รูปแบบลิงก์ไม่ถูกต้อง' },
@@ -75,23 +69,21 @@ export async function PATCH(
 
     const now = new Date().toISOString();
 
-    db.prepare(`
-      UPDATE schools
-      SET name = ?, slug = ?, affiliation = ?, subdistrict = ?, district = ?, province = ?, status = ?, updated_at = ?
-      WHERE id = ?
-    `).run(name, slug, affiliation, subdistrict, district, province, status, now, id);
+    await execSql(
+      `UPDATE schools
+       SET name = ?, slug = ?, affiliation = ?, subdistrict = ?, district = ?, province = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+      [name, slug, affiliation, subdistrict, district, province, status, now, id]
+    );
 
-    // Sync profile inside school's isolated DB
-    const sDb = getSchoolDb(existing.folder_name);
-    sDb
-      .prepare(
-        `UPDATE school_profile SET school_name = ?, affiliation = ?, subdistrict = ?, district = ?, province = ?, updated_at = ? WHERE id = 1`
-      )
-      .run(name, affiliation, subdistrict, district, province, now);
+    await execSql(
+      `UPDATE school_profile SET school_name = ?, affiliation = ?, subdistrict = ?, district = ?, province = ?, updated_at = ? WHERE school_id = ?`,
+      [name, affiliation, subdistrict, district, province, now, id]
+    );
 
-    const updated = db.prepare(`SELECT * FROM schools WHERE id = ?`).get(id) as unknown as SchoolRecord;
+    const updated = (await queryOne<SchoolRecord>(`SELECT * FROM schools WHERE id = ?`, [id]))!;
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,
@@ -120,9 +112,9 @@ export async function DELETE(
   try {
     const ctx = requireRole(await getAuthContext('super_admin'), ['super_admin']);
     const { id } = await context.params;
-    const deleted = deleteSchoolAndFolder(id);
+    const deleted = await deleteSchoolAndFolder(id);
 
-    writeAuditLog({
+    await writeAuditLog({
       actorId: ctx.user.id,
       actorUsername: ctx.user.username,
       actorRole: ctx.user.role,

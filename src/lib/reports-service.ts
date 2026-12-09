@@ -1,4 +1,3 @@
-import { DatabaseSync } from 'node:sqlite';
 import {
   computeActivitySummary,
   computeAgeYearsMonths,
@@ -10,9 +9,11 @@ import {
   SubjectScoreInput,
   THAI_MONTHS,
 } from './pp56-calc';
+import { queryOne, queryRows } from './db/mysql';
 
 export interface ClassroomRow {
   id: string;
+  school_id: string;
   academic_year: string;
   grade_level: string;
   room_name: string;
@@ -36,6 +37,7 @@ export interface ClassroomRow {
 
 export interface StudentRow {
   id: string;
+  school_id: string;
   classroom_id: string;
   roll_no: number;
   student_code: string;
@@ -84,27 +86,31 @@ export function parseSubjectRow(row: Record<string, unknown>): SubjectConfig {
   };
 }
 
-export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
-  const profile = db.prepare(`SELECT * FROM school_profile WHERE id = 1`).get() as Record<string, string> | undefined;
-  const classroom = db.prepare(`SELECT * FROM classrooms WHERE id = ?`).get(classroomId) as unknown as
-    | ClassroomRow
-    | undefined;
+export async function buildClassroomReports(schoolId: string, classroomId: string) {
+  const profile = await queryOne<Record<string, string>>(
+    `SELECT * FROM school_profile WHERE school_id = ?`,
+    [schoolId]
+  );
+  const classroom = await queryOne<ClassroomRow>(
+    `SELECT * FROM classrooms WHERE id = ? AND school_id = ?`,
+    [classroomId, schoolId]
+  );
   if (!classroom) {
     throw new Error('ไม่พบข้อมูลห้องเรียน');
   }
 
-  const students = db
-    .prepare(`SELECT * FROM students WHERE classroom_id = ? ORDER BY roll_no ASC, student_code ASC`)
-    .all(classroomId) as unknown as StudentRow[];
+  const students = await queryRows<StudentRow>(
+    `SELECT * FROM students WHERE classroom_id = ? AND school_id = ? ORDER BY roll_no ASC, student_code ASC`,
+    [classroomId, schoolId]
+  );
 
-  const rawSubjects = db
-    .prepare(`SELECT * FROM subjects WHERE classroom_id = ? ORDER BY sort_order ASC`)
-    .all(classroomId) as Record<string, unknown>[];
+  const rawSubjects = await queryRows<Record<string, unknown>>(
+    `SELECT * FROM subjects WHERE classroom_id = ? AND school_id = ? ORDER BY sort_order ASC`,
+    [classroomId, schoolId]
+  );
   const subjects = rawSubjects.map(parseSubjectRow);
 
-  const rawScores = db
-    .prepare(`SELECT * FROM subject_scores WHERE classroom_id = ?`)
-    .all(classroomId) as Array<{
+  const rawScores = await queryRows<{
     subject_id: string;
     student_id: string;
     term1_unit_scores: string;
@@ -113,7 +119,10 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     term2_final_score: number | null;
     remedial_grade: string | null;
     special_status: string | null;
-  }>;
+  }>(`SELECT * FROM subject_scores WHERE classroom_id = ? AND school_id = ?`, [
+    classroomId,
+    schoolId,
+  ]);
 
   const scoreMap = new Map<string, SubjectScoreInput>();
   for (const sc of rawScores) {
@@ -127,18 +136,29 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     });
   }
 
-  // Attendance summary
-  const months = db
-    .prepare(`SELECT * FROM attendance_months WHERE classroom_id = ?`)
-    .all(classroomId) as Array<{ month_code: string; term: number; year_be: string; open_days: string }>;
+  const months = await queryRows<{
+    month_code: string;
+    term: number;
+    year_be: string;
+    open_days: string;
+  }>(`SELECT * FROM attendance_months WHERE classroom_id = ? AND school_id = ?`, [
+    classroomId,
+    schoolId,
+  ]);
   const monthOpenMap = new Map<string, number[]>();
   for (const m of months) {
     monthOpenMap.set(m.month_code, JSON.parse(m.open_days || '[]'));
   }
 
-  const attRecords = db
-    .prepare(`SELECT student_id, month_code, day_num, status FROM attendance_records WHERE classroom_id = ?`)
-    .all(classroomId) as Array<{ student_id: string; month_code: string; day_num: number; status: string }>;
+  const attRecords = await queryRows<{
+    student_id: string;
+    month_code: string;
+    day_num: number;
+    status: string;
+  }>(`SELECT student_id, month_code, day_num, status FROM attendance_records WHERE classroom_id = ? AND school_id = ?`, [
+    classroomId,
+    schoolId,
+  ]);
 
   const totalOpenTerm1 = THAI_MONTHS.filter((m) => m.term === 1).reduce(
     (sum, m) => sum + (monthOpenMap.get(m.code)?.length || 0),
@@ -208,7 +228,6 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     }
   }
 
-  // Compute attendance percentage against recorded open days (or year open days if term 2 has records)
   for (const st of students) {
     const entry = studentAttMap.get(st.id)!;
     const totalMarked = entry.totalPresent + entry.totalSick + entry.totalLeave + entry.totalAbsent;
@@ -219,10 +238,7 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     }
   }
 
-  // Reading, Characteristics, Activities
-  const readingRows = db
-    .prepare(`SELECT * FROM reading_assessments WHERE classroom_id = ?`)
-    .all(classroomId) as Array<{
+  const readingRows = await queryRows<{
     student_id: string;
     q1: number | null;
     q2: number | null;
@@ -230,27 +246,31 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     q4: number | null;
     q5: number | null;
     note: string;
-  }>;
+  }>(`SELECT * FROM reading_assessments WHERE classroom_id = ? AND school_id = ?`, [
+    classroomId,
+    schoolId,
+  ]);
   const readingMap = new Map(readingRows.map((r) => [r.student_id, r]));
 
-  const charRows = db
-    .prepare(`SELECT * FROM characteristic_assessments WHERE classroom_id = ?`)
-    .all(classroomId) as Array<{ student_id: string; scores: string }>;
+  const charRows = await queryRows<{ student_id: string; scores: string }>(
+    `SELECT * FROM characteristic_assessments WHERE classroom_id = ? AND school_id = ?`,
+    [classroomId, schoolId]
+  );
   const charMap = new Map(charRows.map((r) => [r.student_id, JSON.parse(r.scores || '{}')]));
 
-  const actRows = db
-    .prepare(`SELECT * FROM activity_assessments WHERE classroom_id = ?`)
-    .all(classroomId) as Array<{
+  const actRows = await queryRows<{
     student_id: string;
     guidance: string;
     scout: string;
     club: string;
     club_name: string;
     social_service: string;
-  }>;
+  }>(`SELECT * FROM activity_assessments WHERE classroom_id = ? AND school_id = ?`, [
+    classroomId,
+    schoolId,
+  ]);
   const actMap = new Map(actRows.map((r) => [r.student_id, r]));
 
-  // Per-student full computation (for ปพ.6 & Pสรุปเกรด)
   const studentReports = students.map((st) => {
     const fullName = `${st.prefix}${st.first_name}  ${st.last_name}`.trim();
     const age = computeAgeYearsMonths(st.birth_date, classroom.school_open_date);
@@ -323,7 +343,6 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     };
   });
 
-  // Grade distribution per subject (for ปพ.5 & Pสรุปแยก)
   const subjectDistributions = subjects.map((subj) => {
     const counts: Record<string, number> = {
       '4': 0,
@@ -358,7 +377,6 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     };
   });
 
-  // Summary counts for คุณลักษณะ, การอ่าน, พัฒนาผู้เรียน
   const charCounts = { '3': 0, '2': 0, '1': 0, '0': 0 };
   const readCounts = { '3': 0, '2': 0, '1': 0, '0': 0 };
   const actCounts = { pass: 0, fail: 0 };
@@ -374,7 +392,6 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     else actCounts.fail += 1;
   }
 
-  // Student enrollment approval stats (ชาย/หญิง/รวม)
   const countGender = (pred: (s: StudentRow) => boolean) => {
     const male = students.filter((s) => s.gender === 'ช' && pred(s)).length;
     const female = students.filter((s) => s.gender === 'ญ' && pred(s)).length;
@@ -389,7 +406,6 @@ export function buildClassroomReports(db: DatabaseSync, classroomId: string) {
     promoted: countGender((s) => s.enrollment_status !== 'transferred_out' && s.enrollment_status !== 'repeat'),
   };
 
-  // Suppress unused import check on GRADE_TIERS
   void GRADE_TIERS;
 
   return {
