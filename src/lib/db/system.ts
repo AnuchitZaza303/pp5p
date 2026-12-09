@@ -277,10 +277,10 @@ function ensureDefaultSuperAdmin(db: DatabaseSync) {
     | undefined;
   if (!row) {
     const now = new Date().toISOString();
-    const id = crypto.randomUUID();
+    const id = '00000000-0000-4000-8000-000000000001';
     const hash = bcrypt.hashSync('admin1234', 10);
     db.prepare(`
-      INSERT INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
+      INSERT OR IGNORE INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
       VALUES (?, NULL, 'superadmin', 'ผู้ดูแลระบบกลาง (Super Admin)', 'superadmin@pp56.local', 'super_admin', 'ผู้ดูแลระบบส่วนกลาง', '[]', ?, 1, ?, ?)
     `).run(id, hash, now, now);
   }
@@ -311,6 +311,8 @@ export function writeAuditLog(params: {
 }
 
 export interface RegisterSchoolInput {
+  id?: string;
+  admin_id?: string;
   school_code: string;
   name: string;
   folder_name?: string;
@@ -331,7 +333,7 @@ export function registerSchoolWithAdmin(input: RegisterSchoolInput): {
   adminUser: Omit<UserRecord, 'password_hash'>;
 } {
   const db = getSystemDb();
-  const schoolId = crypto.randomUUID();
+  const schoolId = input.id?.trim() || crypto.randomUUID();
   const folderName =
     input.folder_name && input.folder_name.trim()
       ? validateSafeFolderName(input.folder_name)
@@ -373,7 +375,7 @@ export function registerSchoolWithAdmin(input: RegisterSchoolInput): {
     });
 
     // 2. Insert school and school_admin atomically in central DB
-    const adminId = crypto.randomUUID();
+    const adminId = input.admin_id?.trim() || crypto.randomUUID();
     const passwordHash = bcrypt.hashSync(input.admin_password, 10);
 
     db.exec('BEGIN');

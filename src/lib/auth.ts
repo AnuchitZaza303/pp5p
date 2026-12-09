@@ -1,6 +1,7 @@
 import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import { getSystemDb, SchoolRecord, UserRecord, UserRole } from './db/system';
+import { ensureDemoSeedData } from './seed';
 
 export type AuthScope = 'super_admin' | 'school';
 
@@ -86,11 +87,20 @@ export async function getAuthContext(scope: AuthScope): Promise<AuthContext | nu
   if (!session || session.portal !== scope) return null;
 
   const db = getSystemDb();
-  const user = db
+  let user = db
     .prepare(
       `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at FROM users WHERE id = ?`
     )
     .get(session.userId) as unknown as Omit<UserRecord, 'password_hash'> | undefined;
+
+  if (!user) {
+    ensureDemoSeedData();
+    user = db
+      .prepare(
+        `SELECT id, school_id, username, full_name, email, role, position, assigned_class_ids, is_active, created_at, updated_at FROM users WHERE id = ?`
+      )
+      .get(session.userId) as unknown as Omit<UserRecord, 'password_hash'> | undefined;
+  }
 
   if (!user || !user.is_active) return null;
 

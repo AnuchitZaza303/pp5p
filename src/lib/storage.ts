@@ -1,12 +1,34 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export type FileCategory = 'uploads' | 'exports' | 'documents';
 
 export const ALLOWED_CATEGORIES: readonly FileCategory[] = ['uploads', 'exports', 'documents'] as const;
 
+let cachedDefaultStorageRoot: string | null = null;
+
 export function getStorageRoot(): string {
-  return path.resolve(process.env.APP_STORAGE_DIR || path.join(process.cwd(), 'storage'));
+  if (process.env.APP_STORAGE_DIR) {
+    return path.resolve(process.env.APP_STORAGE_DIR);
+  }
+  if (cachedDefaultStorageRoot) {
+    return cachedDefaultStorageRoot;
+  }
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    cachedDefaultStorageRoot = path.join(os.tmpdir(), 'pp56-storage');
+    return cachedDefaultStorageRoot;
+  }
+
+  const localRoot = path.join(process.cwd(), 'storage');
+  try {
+    fs.mkdirSync(localRoot, { recursive: true });
+    fs.accessSync(localRoot, fs.constants.W_OK);
+    cachedDefaultStorageRoot = path.resolve(localRoot);
+  } catch {
+    cachedDefaultStorageRoot = path.join(os.tmpdir(), 'pp56-storage');
+  }
+  return cachedDefaultStorageRoot;
 }
 
 export function getSchoolsRoot(): string {

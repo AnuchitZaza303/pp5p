@@ -13,12 +13,21 @@ const sarabun = Sarabun({
 });
 
 export async function generateMetadata(): Promise<Metadata> {
-  const settings = getSiteSettings();
-  return {
-    title: `${settings.site_name} — ${settings.site_subtitle || 'ระบบบริหารจัดการ ปพ.5 – ปพ.6 ออนไลน์'}`,
-    description:
-      'ระบบบันทึกผลการพัฒนาคุณภาพผู้เรียน ปพ.5 และแบบรายงานผลการพัฒนาคุณภาพผู้เรียน ปพ.6 รองรับหลายโรงเรียนพร้อมแยกโฟลเดอร์จัดเก็บข้อมูลอิสระ',
-  };
+  try {
+    const settings = getSiteSettings();
+    return {
+      title: `${settings.site_name} — ${settings.site_subtitle || 'ระบบบริหารจัดการ ปพ.5 – ปพ.6 ออนไลน์'}`,
+      description:
+        'ระบบบันทึกผลการพัฒนาคุณภาพผู้เรียน ปพ.5 และแบบรายงานผลการพัฒนาคุณภาพผู้เรียน ปพ.6 รองรับหลายโรงเรียนพร้อมแยกโฟลเดอร์จัดเก็บข้อมูลอิสระ',
+    };
+  } catch (err) {
+    console.error('[generateMetadata fallback]', err);
+    return {
+      title: 'PP56 CORE — ระบบบริหารจัดการ ปพ.5 – ปพ.6 ออนไลน์',
+      description:
+        'ระบบบันทึกผลการพัฒนาคุณภาพผู้เรียน ปพ.5 และแบบรายงานผลการพัฒนาคุณภาพผู้เรียน ปพ.6 รองรับหลายโรงเรียนพร้อมแยกโฟลเดอร์จัดเก็บข้อมูลอิสระ',
+    };
+  }
 }
 
 export default function RootLayout({

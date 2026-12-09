@@ -10,9 +10,12 @@ export function ensureDemoSeedData(): void {
 
   // 1. Register Demo School 1: โรงเรียนวัดสฎางค์ (matches ปพ.5-6 (ป.6).xlsx)
   const { school: s1 } = registerSchoolWithAdmin({
+    id: '10000000-0000-4000-8000-000000000101',
+    admin_id: '20000000-0000-4000-8000-000000000101',
     school_code: '1014310057',
     name: 'โรงเรียนวัดสฎางค์',
-    slug: 'sadang_schools',
+    folder_name: 'sadang',
+    slug: 'sadang',
     affiliation: 'สำนักงานเขตพื้นที่การศึกษาประถมศึกษาพระนครศรีอยุธยา เขต 1',
     subdistrict: 'ท่าเจ้าสนุก',
     district: 'ท่าเรือ',
@@ -31,7 +34,7 @@ export function ensureDemoSeedData(): void {
       `INSERT INTO users (id, school_id, username, full_name, email, role, position, assigned_class_ids, password_hash, is_active, created_at, updated_at)
        VALUES (?, ?, 'teacher_watsadang', 'ครูประจำชั้น ป.6 (วัดสฎางค์)', 'teacher@watsadang.ac.th', 'teacher', 'ครูประจำชั้น ป.6', '[]', ?, 1, ?, ?)`
     )
-    .run(crypto.randomUUID(), s1.id, bcrypt.hashSync('password123', 10), now, now);
+    .run('20000000-0000-4000-8000-000000000102', s1.id, bcrypt.hashSync('password123', 10), now, now);
 
   // Populate realistic sample data from ปพ.5-6 (ป.6).xlsx inside School 1's isolated DB
   const db1 = getSchoolDb(s1.folder_name);
@@ -282,8 +285,12 @@ export function ensureDemoSeedData(): void {
 
   // 2. Register Demo School 2: โรงเรียนสาธิตพัฒนา (proves complete school & folder isolation)
   const { school: s2 } = registerSchoolWithAdmin({
+    id: '10000000-0000-4000-8000-000000000201',
+    admin_id: '20000000-0000-4000-8000-000000000201',
     school_code: '1010000099',
     name: 'โรงเรียนสาธิตพัฒนาวิทยา',
+    folder_name: 'sathitphatthana',
+    slug: 'sathitphatthana',
     affiliation: 'สำนักงานเขตพื้นที่การศึกษาประถมศึกษากรุงเทพมหานคร',
     subdistrict: 'ลาดยาว',
     district: 'จตุจักร',
